@@ -1020,10 +1020,13 @@ public sealed class BdmvAuthoringAndValidatorTests : IDisposable
         Assert.Contains("/BDMV/STREAM/00001.m2ts", udf.Files.Keys);
     }
 
-    private sealed class MenuCapableFakeFfmpeg(int frames) : IExternalToolRunner
+    private sealed class MenuCapableFakeFfmpeg(int frames, string? embeddedSupSource = null) : IExternalToolRunner
     {
+        public List<IReadOnlyList<string>> Calls { get; } = new();
+
         public Task<int> RunAsync(string executablePath, IReadOnlyList<string> arguments, string workingDirectory, Action<string>? onOutputLine, CancellationToken cancellationToken)
         {
+            Calls.Add(arguments.ToList());
             if (arguments.Contains("-encoders"))
             {
                 onOutputLine?.Invoke(" V....D libx264              libx264 H.264 / AVC");
@@ -1036,11 +1039,78 @@ public sealed class BdmvAuthoringAndValidatorTests : IDisposable
                 onOutputLine?.Invoke("    Chapter #0:0: start 0.000000, end 2.000000");
                 onOutputLine?.Invoke("    Chapter #0:1: start 2.000000, end 4.000000");
                 onOutputLine?.Invoke("  Stream #0:0: Video: h264 (High), yuv420p(tv, bt709), 1920x1080, 23.98 fps");
+                if (embeddedSupSource != null)
+                {
+                    onOutputLine?.Invoke("  Stream #0:4(en): Subtitle: hdmv_pgs_subtitle");
+                }
                 return Task.FromResult(1);
+            }
+            if (arguments.Contains("sup") && embeddedSupSource != null)
+            {
+                File.Copy(embeddedSupSource, arguments[^1], overwrite: true);
+                return Task.FromResult(0);
             }
             File.WriteAllBytes(arguments[^1], SyntheticTransportStream.Create(frames));
             return Task.FromResult(0);
         }
+    }
+
+    [Fact]
+    public void SourceProbe_ParsesEmbeddedPgsSubtitlesAndTitles()
+    {
+        string[] lines =
+        [
+            "Input #0, matroska,webm, from 'movie.mkv':",
+            "  Duration: 01:30:00.00, start: 0.000000, bitrate: 10000 kb/s",
+            "    Stream #0:0: Video: hevc, yuv420p(tv, bt709), 1920x1080",
+            "    Stream #0:1(eng): Audio: ac3, 48000 Hz, 5.1",
+            "    Stream #0:2(en): Subtitle: hdmv_pgs_subtitle (default)",
+            "    Metadata:",
+            "      title           : English (SDH)",
+            "    Stream #0:3(spa): Subtitle: subrip",
+            "    Stream #0:4(fre): Subtitle: hdmv_pgs_subtitle",
+        ];
+        var info = BdmvSourceProbe.ParseReport(lines);
+        Assert.Equal(2, info.EmbeddedPgsSubtitles.Count);
+        Assert.Equal(2, info.EmbeddedPgsSubtitles[0].StreamIndex);
+        Assert.Equal("eng", info.EmbeddedPgsSubtitles[0].Language);
+        Assert.Equal("English (SDH)", info.EmbeddedPgsSubtitles[0].Title);
+        Assert.Equal(4, info.EmbeddedPgsSubtitles[1].StreamIndex);
+        Assert.Equal("fra", info.EmbeddedPgsSubtitles[1].Language);
+        Assert.Null(info.EmbeddedPgsSubtitles[1].Title);
+    }
+
+    [Fact]
+    public async Task EmbeddedPgsSubtitles_AreExtractedAndMuxed_WhenEnabled()
+    {
+        var cues = new[] { new SrtCue(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), "Embedded line") };
+        var encoded = PgsSubtitleEncoder.Encode(cues, 1920, 1080, BdmvFrameRate.Fps23976);
+        string sup = Path.Combine(_dir, "emb.sup");
+        using (var fs = File.Create(sup))
+        {
+            PgsSubtitleEncoder.WriteSup(encoded, fs);
+        }
+
+        var fake = new MenuCapableFakeFfmpeg(frames: 24 * 6, embeddedSupSource: sup);
+        var options = new BdmvAuthoringOptions
+        {
+            CustomFfmpegPath = FakeFfmpegExe(),
+            VolumeLabel = "EMB_BD",
+            CreateMenu = true,
+            ImportEmbeddedSubtitles = true,
+        };
+        string movie = MakeMovie("The.Matrix.1999.1080p.BluRay.x264.mkv");
+        string root = Path.Combine(_dir, "emb_out");
+        var result = await new BdmvAuthoringService { ToolRunner = fake }.AuthorAsync([movie], root, options);
+        Assert.True(result.Success, result.ErrorMessage);
+        Assert.Equal(2, result.Clips.Count);
+        Assert.Equal(1, result.Clips[1].Subtitles);
+        Assert.Contains(result.LogNotes, n => n.Contains("Imported embedded PGS subtitle", StringComparison.Ordinal));
+
+        var tree = ReadTree(root);
+        var validation = BdmvStructuralValidator.Validate(tree, avchd: false);
+        Assert.True(validation.Errors.Count == 0, string.Join(Environment.NewLine, validation.Errors));
+        Assert.Contains(validation.Scans["00001"].Segments, s => s.Type == 0x15);
     }
 
     // ----- helpers ----------------------------------------------------------------------------------------------

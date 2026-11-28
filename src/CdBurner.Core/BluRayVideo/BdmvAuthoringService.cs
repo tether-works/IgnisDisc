@@ -1,3 +1,4 @@
+using System.Globalization;
 using CdBurner.Core.Compilation;
 using CdBurner.Core.DvdVideo;
 using CdBurner.Core.Iso;
@@ -90,7 +91,7 @@ public sealed class BdmvAuthoringService
         }
         if (options.Subtitles.Any(s => string.IsNullOrWhiteSpace(s.SourcePath) && !s.GenerateWithWhisper))
         {
-            return "A subtitle track needs a .srt file or speech recognition.";
+            return "A subtitle track needs a .srt or .sup file, or speech recognition.";
         }
         if (string.IsNullOrWhiteSpace(options.VolumeLabel) || options.VolumeLabel.Length > 32)
         {
@@ -214,7 +215,7 @@ public sealed class BdmvAuthoringService
                 progress?.Report((93, "Authoring Blu-ray Top Menu..."));
                 bool hasSubtitles = clips.Any(c => c.Subtitles > 0);
                 var menuSummary = await AuthorMenuClipAsync(
-                    ffmpeg, bdmv, tempDir, effectiveOptions, hasSubtitles, notes, generated, cancellationToken).ConfigureAwait(false);
+                    ffmpeg, inputPaths[0], probes[0], bdmv, tempDir, effectiveOptions, hasSubtitles, notes, generated, cancellationToken).ConfigureAwait(false);
                 clips.Insert(0, menuSummary);
             }
 
@@ -306,6 +307,7 @@ public sealed class BdmvAuthoringService
             MenuTitle = source.MenuTitle,
             MenuSubtitle = source.MenuSubtitle,
             MenuBackgroundImagePath = source.MenuBackgroundImagePath,
+            ImportEmbeddedSubtitles = source.ImportEmbeddedSubtitles,
             CustomFfmpegPath = source.CustomFfmpegPath,
             CapacityBytes = source.CapacityBytes,
             FixedTimestampUtc = source.FixedTimestampUtc,
@@ -319,6 +321,8 @@ public sealed class BdmvAuthoringService
 
     private async Task<BdmvClipSummary> AuthorMenuClipAsync(
         string ffmpeg,
+        string firstMoviePath,
+        BdmvSourceInfo firstSourceInfo,
         string bdmv,
         string tempDir,
         BdmvAuthoringOptions options,
@@ -331,8 +335,18 @@ public sealed class BdmvAuthoringService
         string pngPath = Path.Combine(tempDir, "menu_backdrop.png");
         string tsPath = Path.Combine(tempDir, clipName + ".ts");
 
-        string menuTitle = string.IsNullOrWhiteSpace(options.MenuTitle) ? options.VolumeLabel : options.MenuTitle;
-        BdmvIgMenuEncoder.RenderBackdropPng(pngPath, menuTitle, options.MenuSubtitle, options.MenuBackgroundImagePath);
+        string cleanedTitle = DvdInputNormalizer.CleanMovieTitle(Path.GetFileName(firstMoviePath));
+        string menuTitle = !string.IsNullOrWhiteSpace(options.MenuTitle)
+            ? options.MenuTitle
+            : (!string.IsNullOrWhiteSpace(cleanedTitle) ? cleanedTitle : options.VolumeLabel);
+
+        string? bgPath = options.MenuBackgroundImagePath;
+        if (string.IsNullOrWhiteSpace(bgPath) && File.Exists(firstMoviePath))
+        {
+            bgPath = await TryExtractMenuBackgroundAsync(ffmpeg, firstMoviePath, firstSourceInfo, tempDir, notes, cancellationToken).ConfigureAwait(false);
+        }
+
+        BdmvIgMenuEncoder.RenderBackdropPng(pngPath, menuTitle, options.MenuSubtitle, bgPath);
 
         var args = FfmpegBdmvTranscodeBuilder.BuildMenuClip(pngPath, tsPath, options);
         var tail = new Queue<string>();
@@ -391,6 +405,55 @@ public sealed class BdmvAuthoringService
         return new BdmvClipSummary(clipName, facts.SourcePackets, facts.StartPts45k, facts.EndPts45k, facts.EntryPoints.Count, 0);
     }
 
+    private async Task<string?> TryExtractMenuBackgroundAsync(
+        string ffmpeg,
+        string moviePath,
+        BdmvSourceInfo sourceInfo,
+        string tempDir,
+        List<string> notes,
+        CancellationToken cancellationToken)
+    {
+        string autoBgPath = Path.Combine(tempDir, "auto_menu_bg.png");
+        double seekSeconds = sourceInfo.Duration is { } dur && dur.TotalSeconds >= 20
+            ? Math.Clamp(dur.TotalSeconds * 0.10, 5.0, 300.0)
+            : 5.0;
+        string? toneMap = HdrToneMapping.ToneMapFilter(sourceInfo.Color);
+        string vf = (string.IsNullOrEmpty(toneMap) ? "" : toneMap + ",") +
+                    "scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080";
+        string[] args =
+        [
+            "-hide_banner", "-nostdin", "-y",
+            "-ss", seekSeconds.ToString("F2", CultureInfo.InvariantCulture),
+            "-i", moviePath,
+            "-frames:v", "1",
+            "-vf", vf,
+            autoBgPath,
+        ];
+        int exit = await ToolRunner.RunAsync(ffmpeg, args, tempDir, _ => { }, cancellationToken).ConfigureAwait(false);
+        if (exit == 0 && IsValidPngFile(autoBgPath))
+        {
+            notes.Add($"Top Menu backdrop: extracted frame at {seekSeconds:F1}s from '{Path.GetFileName(moviePath)}'.");
+            return autoBgPath;
+        }
+        return null;
+    }
+
+    private static bool IsValidPngFile(string path)
+    {
+        if (!File.Exists(path))
+        {
+            return false;
+        }
+        var info = new FileInfo(path);
+        if (info.Length <= 100)
+        {
+            return false;
+        }
+        Span<byte> header = stackalloc byte[4];
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        return fs.Read(header) == 4 && header[0] == 0x89 && header[1] == 0x50 && header[2] == 0x4E && header[3] == 0x47;
+    }
+
     private async Task<BdmvClipSummary> AuthorClipAsync(
         string ffmpeg,
         string input,
@@ -441,7 +504,8 @@ public sealed class BdmvAuthoringService
 
         // Subtitle times count from the start of the movie; the transport stream's picture times start a little later.
         long pictureStart = 0;
-        if (options.Subtitles.Count > 0)
+        bool hasEmbeddedPgs = options.ImportEmbeddedSubtitles && sourceInfo.EmbeddedPgsSubtitles.Count > 0;
+        if (options.Subtitles.Count > 0 || hasEmbeddedPgs)
         {
             using var probe = new FileStream(tsPath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.SequentialScan);
             pictureStart = BdavTsMuxer.FindFirstVideoPts(probe, BdmvClipStreams.PrimaryVideoPid)
@@ -493,6 +557,35 @@ public sealed class BdmvAuthoringService
             }
             tracks.Add(sets);
             subtitleStreams.Add(((ushort)(BdmvClipStreams.FirstGraphicsPid + subtitleStreams.Count), spec.Language));
+        }
+
+        if (hasEmbeddedPgs && subtitleStreams.Count < MaxSubtitleTracks)
+        {
+            for (int embIdx = 0; embIdx < sourceInfo.EmbeddedPgsSubtitles.Count && subtitleStreams.Count < MaxSubtitleTracks; embIdx++)
+            {
+                var sub = sourceInfo.EmbeddedPgsSubtitles[embIdx];
+                string outSup = Path.Combine(tempDir, $"embedded_sub_{clipName}_{embIdx}.sup");
+                string[] subArgs =
+                [
+                    "-hide_banner", "-nostdin", "-y",
+                    "-i", input,
+                    "-map", $"0:{sub.StreamIndex.ToString(CultureInfo.InvariantCulture)}",
+                    "-c:s", "copy",
+                    "-f", "sup",
+                    outSup,
+                ];
+                int subExit = await ToolRunner.RunAsync(ffmpeg, subArgs, tempDir, _ => { }, cancellationToken).ConfigureAwait(false);
+                if (subExit == 0 && File.Exists(outSup) && new FileInfo(outSup).Length > 0)
+                {
+                    var sets = PgsSupReader.ReadFile(outSup, pictureStart);
+                    if (sets.Count > 0)
+                    {
+                        tracks.Add(sets);
+                        subtitleStreams.Add(((ushort)(BdmvClipStreams.FirstGraphicsPid + subtitleStreams.Count), sub.Language));
+                        notes.Add($"Imported embedded PGS subtitle stream #0:{sub.StreamIndex} ({sub.Language}) from '{Path.GetFileName(input)}'.");
+                    }
+                }
+            }
         }
 
         var streams = new BdmvClipStreams(

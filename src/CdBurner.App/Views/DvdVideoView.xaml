@@ -54,10 +54,10 @@
                                 AutomationProperties.Name="Add movies to the Blu-ray Video"
                                 Command="{Binding AddMovieFilesCommand}"
                                 Margin="0,2,8,2" />
-                        <Button Content="Add Subtitle File (.srt)..."
+                        <Button Content="Add Subtitle File (.srt / .sup)..."
                                 AutomationProperties.Name="Add a subtitle file to the Blu-ray Video"
                                 Command="{Binding AddBdmvSubtitleCommand}"
-                                ToolTip="Each .srt file becomes one picture-based (PGS) subtitle track."
+                                ToolTip="Each .srt or .sup file becomes one picture-based (PGS) subtitle track."
                                 Margin="0,2,8,2" />
                         <Button Content="Clear Movies"
                                 AutomationProperties.Name="Clear the movie list"
@@ -106,10 +106,21 @@
                                       SelectedValue="{Binding BdmvAudioCodec}" />
                         </StackPanel>
                         <StackPanel Orientation="Horizontal" Margin="0,2,14,2">
+                            <TextBlock Text="Channels:" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,6,0" />
+                            <ComboBox Width="180"
+                                      AutomationProperties.Name="Blu-ray audio channels"
+                                      ItemsSource="{Binding AvailableBdmvAudioChannels}"
+                                      SelectedValuePath="Value"
+                                      DisplayMemberPath="Label"
+                                      SelectedValue="{Binding BdmvAudioChannels}"
+                                      IsEnabled="{Binding CanSelectBdmvSurround}" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Margin="0,2,14,2">
                             <TextBlock Text="Video kbit/s:" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,6,0" />
                             <TextBox Width="70"
                                      AutomationProperties.Name="Blu-ray video bitrate in kilobits per second"
-                                     Text="{Binding BdmvVideoBitrateKbps, UpdateSourceTrigger=LostFocus}" />
+                                     Text="{Binding BdmvVideoBitrateKbps, UpdateSourceTrigger=LostFocus}"
+                                     IsEnabled="{Binding IsManualBdmvBitrateEnabled}" />
                         </StackPanel>
                         <StackPanel Orientation="Horizontal" Margin="0,2,14,2">
                             <TextBlock Text="Volume label:" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,6,0" />
@@ -117,12 +128,71 @@
                                      AutomationProperties.Name="Blu-ray volume label"
                                      Text="{Binding VolumeLabel, UpdateSourceTrigger=PropertyChanged}" />
                         </StackPanel>
+                    </WrapPanel>
+                    <WrapPanel Orientation="Horizontal" Margin="0,6,0,0">
+                        <CheckBox Content="Fit video bitrate to disc"
+                                  AutomationProperties.Name="Fit Blu-ray video bitrate to disc"
+                                  IsChecked="{Binding BdmvFitToDisc}"
+                                  Foreground="{DynamicResource TextPrimaryBrush}"
+                                  VerticalAlignment="Center"
+                                  Margin="0,2,14,2" />
+                        <CheckBox Content="Import movie chapters"
+                                  AutomationProperties.Name="Import Blu-ray movie chapters"
+                                  IsChecked="{Binding BdmvUseSourceChapters}"
+                                  Foreground="{DynamicResource TextPrimaryBrush}"
+                                  VerticalAlignment="Center"
+                                  Margin="0,2,14,2" />
+                        <CheckBox Content="Import embedded PGS subtitles"
+                                  AutomationProperties.Name="Import embedded Blu-ray PGS subtitles"
+                                  IsChecked="{Binding BdmvImportEmbeddedSubtitles}"
+                                  Foreground="{DynamicResource TextPrimaryBrush}"
+                                  VerticalAlignment="Center"
+                                  Margin="0,2,14,2" />
+                        <CheckBox Content="Create Top Menu"
+                                  AutomationProperties.Name="Create Blu-ray Top Menu"
+                                  IsChecked="{Binding BdmvCreateMenu}"
+                                  Foreground="{DynamicResource TextPrimaryBrush}"
+                                  VerticalAlignment="Center"
+                                  Margin="0,2,14,2" />
                         <CheckBox Content="Make subtitles from speech"
                                   AutomationProperties.Name="Make Blu-ray subtitles from speech"
                                   IsChecked="{Binding GenerateSubtitles}"
                                   ToolTip="Uses the optional speech-recognition download; the text is machine-generated and can contain mistakes."
+                                  Foreground="{DynamicResource TextPrimaryBrush}"
                                   VerticalAlignment="Center"
                                   Margin="0,2,14,2" />
+                    </WrapPanel>
+                    <WrapPanel Orientation="Horizontal"
+                               Margin="0,6,0,0"
+                               Visibility="{Binding BdmvCreateMenu, Converter={StaticResource BoolToVis}}">
+                        <StackPanel Orientation="Horizontal" Margin="0,2,14,2">
+                            <TextBlock Text="Menu title:" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,6,0" />
+                            <TextBox Width="180"
+                                     AutomationProperties.Name="Blu-ray menu title"
+                                     Text="{Binding BdmvMenuTitle, UpdateSourceTrigger=PropertyChanged}"
+                                     ToolTip="Blank uses the cleaned name of the first movie." />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Margin="0,2,14,2">
+                            <TextBlock Text="Subtitle:" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,6,0" />
+                            <TextBox Width="160"
+                                     AutomationProperties.Name="Blu-ray menu subtitle"
+                                     Text="{Binding BdmvMenuSubtitle, UpdateSourceTrigger=PropertyChanged}" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Margin="0,2,14,2">
+                            <TextBlock Text="Background:" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,6,0" />
+                            <TextBox Width="180"
+                                     AutomationProperties.Name="Blu-ray menu background path"
+                                     Text="{Binding BdmvMenuBackgroundPath, UpdateSourceTrigger=PropertyChanged}"
+                                     ToolTip="Optional PNG or JPG backdrop. Blank extracts a frame from the movie automatically."
+                                     Margin="0,0,6,0" />
+                            <Button Content="Browse..."
+                                    AutomationProperties.Name="Browse Blu-ray menu background"
+                                    Command="{Binding BrowseBdmvMenuBackgroundCommand}"
+                                    Margin="0,0,6,0" />
+                            <Button Content="Clear"
+                                    AutomationProperties.Name="Clear Blu-ray menu background"
+                                    Command="{Binding ClearBdmvMenuBackgroundCommand}" />
+                        </StackPanel>
                     </WrapPanel>
                     <WrapPanel Orientation="Horizontal" Margin="0,8,0,0">
                         <Button Content="Build Blu-ray Video Image..."

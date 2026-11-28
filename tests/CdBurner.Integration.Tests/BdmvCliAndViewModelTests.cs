@@ -195,6 +195,58 @@ public sealed class BdmvCliAndViewModelTests : IDisposable
     }
 
     [Fact]
+    public async Task AuthorBdmv_ImportSubtitlesFlag_ExtractsEmbeddedPgs()
+    {
+        var cues = new[] { new SrtCue(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), "Hello PGS") };
+        var encoded = PgsSubtitleEncoder.Encode(cues, 1920, 1080, BdmvFrameRate.Fps23976);
+        string sup = Path.Combine(_dir, "embedded.sup");
+        using (var fs = File.Create(sup))
+        {
+            PgsSubtitleEncoder.WriteSup(encoded, fs);
+        }
+
+        CliCommandRunner.BdmvToolRunnerOverride.Value = new EmbeddedSubFakeFfmpeg(sup);
+        string outDir = Path.Combine(_dir, "bd_emb_cli");
+        var (exit, stdout, stderr) = await RunCliAsync(
+            "author-bdmv", "--input", Movie(), "--output", outDir, "--ffmpeg", FakeExe(),
+            "--import-subtitles", "--menu", "on", "--json");
+
+        Assert.True(exit == 0, stderr + stdout);
+        using var json = JsonDocument.Parse(stdout);
+        var root = json.RootElement;
+        Assert.True(root.GetProperty("success").GetBoolean());
+        Assert.True(root.GetProperty("hasMenu").GetBoolean());
+        Assert.Equal(1, root.GetProperty("clips")[1].GetProperty("subtitles").GetInt32());
+    }
+
+    private sealed class EmbeddedSubFakeFfmpeg(string supPath) : IExternalToolRunner
+    {
+        public Task<int> RunAsync(string executablePath, IReadOnlyList<string> arguments, string workingDirectory, Action<string>? onOutputLine, CancellationToken cancellationToken)
+        {
+            if (arguments.Contains("-encoders"))
+            {
+                onOutputLine?.Invoke(" V....D libx264              libx264 H.264 / AVC");
+                onOutputLine?.Invoke(" A....D ac3                  ATSC A/52A (AC-3)");
+                return Task.FromResult(0);
+            }
+            if (CdBurner.Core.DvdVideo.HdrToneMapping.IsProbe(arguments))
+            {
+                onOutputLine?.Invoke("  Duration: 00:00:10.00, start: 0.000000");
+                onOutputLine?.Invoke("  Stream #0:0: Video: h264 (High), yuv420p(tv, bt709), 1920x1080, 23.98 fps");
+                onOutputLine?.Invoke("  Stream #0:4(eng): Subtitle: hdmv_pgs_subtitle");
+                return Task.FromResult(1);
+            }
+            if (arguments.Contains("sup"))
+            {
+                File.Copy(supPath, arguments[^1], overwrite: true);
+                return Task.FromResult(0);
+            }
+            File.WriteAllBytes(arguments[^1], SyntheticTransportStream.Create(96));
+            return Task.FromResult(0);
+        }
+    }
+
+    [Fact]
     public async Task AuthorBdmv_HelpListsTheCommandAndStatesTheLimit()
     {
         var (exit, stdout, _) = await RunCliAsync("author-bdmv", "--help");
@@ -299,5 +351,65 @@ public sealed class BdmvCliAndViewModelTests : IDisposable
         Assert.Contains("not found", vm.StatusMessage);
         Assert.False(File.Exists(iso));
         Assert.False(vm.IsBusy);
+    }
+
+    [Fact]
+    public async Task BluRayMode_ExposesChannelsFitChaptersEmbeddedSubsAndMenuOptions()
+    {
+        string bgPng = Path.Combine(_dir, "ui_bg.png");
+        File.WriteAllBytes(bgPng, Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC"));
+        var cues = new[] { new SrtCue(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), "UI SUP") };
+        string sup = Path.Combine(_dir, "ui.sup");
+        using (var fs = File.Create(sup))
+        {
+            PgsSubtitleEncoder.WriteSup(PgsSubtitleEncoder.Encode(cues, 1920, 1080, BdmvFrameRate.Fps23976), fs);
+        }
+
+        var vm = new DvdVideoViewModel(_devices, new VirtualBurnEngine())
+        {
+            BdmvToolRunner = new FakeFfmpeg(),
+            CustomFfmpegPath = FakeExe(),
+        };
+        vm.SelectedAuthoringMode = DvdVideoViewModel.BluRayModeName;
+        vm.BdmvAudioChannels = 6;
+        Assert.Equal(6, vm.BdmvAudioChannels);
+        Assert.True(vm.CanSelectBdmvSurround);
+
+        vm.BdmvAudioCodec = BdmvAudioCodec.Lpcm;
+        Assert.Equal(2, vm.BdmvAudioChannels);
+        Assert.False(vm.CanSelectBdmvSurround);
+
+        vm.BdmvAudioCodec = BdmvAudioCodec.Ac3;
+        vm.BdmvAudioChannels = 6;
+        vm.BdmvFitToDisc = true;
+        Assert.False(vm.IsManualBdmvBitrateEnabled);
+        vm.BdmvUseSourceChapters = true;
+        vm.BdmvImportEmbeddedSubtitles = true;
+        vm.BdmvCreateMenu = true;
+        vm.BdmvMenuTitle = "MY TITLE";
+        vm.BdmvMenuSubtitle = "EXTENDED";
+        vm.BdmvMenuBackgroundPath = bgPng;
+        Assert.True(vm.AddBdmvSubtitleFile(sup));
+        vm.SourceMediaFiles.Add(Movie());
+
+        var opts = vm.CreateBdmvOptions();
+        Assert.Equal(6, opts.AudioChannels);
+        Assert.True(opts.FitToDisc);
+        Assert.True(opts.UseSourceChapters);
+        Assert.True(opts.ImportEmbeddedSubtitles);
+        Assert.True(opts.CreateMenu);
+        Assert.Equal("MY TITLE", opts.MenuTitle);
+        Assert.Equal("EXTENDED", opts.MenuSubtitle);
+        Assert.Equal(bgPng, opts.MenuBackgroundImagePath);
+
+        string iso = Path.Combine(_dir, "ui_full.iso");
+        string built = await vm.BuildBdmvImageAsync(iso);
+        Assert.Equal(iso, built);
+        var udf = new UdfTestWalker(File.ReadAllBytes(iso));
+        Assert.Contains("/BDMV/STREAM/00000.m2ts", udf.Files.Keys);
+        Assert.Contains("/BDMV/STREAM/00001.m2ts", udf.Files.Keys);
+        var tree = udf.Files.ToDictionary(kv => kv.Key.TrimStart('/'), kv => kv.Value);
+        var validation = BdmvStructuralValidator.Validate(tree, avchd: false);
+        Assert.True(validation.Errors.Count == 0, string.Join(Environment.NewLine, validation.Errors));
     }
 }

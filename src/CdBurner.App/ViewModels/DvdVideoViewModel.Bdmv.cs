@@ -30,7 +30,15 @@ public partial class DvdVideoViewModel
     private BdmvDiscTarget _bdmvTarget = BdmvDiscTarget.BluRay;
     private BdmvVideoFormat _bdmvVideoFormat = BdmvVideoFormat.Hd1080p;
     private BdmvAudioCodec _bdmvAudioCodec = BdmvAudioCodec.Ac3;
+    private int _bdmvAudioChannels = 2;
     private int _bdmvVideoBitrateKbps = 15000;
+    private bool _bdmvFitToDisc;
+    private bool _bdmvUseSourceChapters = true;
+    private bool _bdmvImportEmbeddedSubtitles = true;
+    private bool _bdmvCreateMenu;
+    private string _bdmvMenuTitle = string.Empty;
+    private string _bdmvMenuSubtitle = string.Empty;
+    private string _bdmvMenuBackgroundPath = string.Empty;
 
     /// <summary>The modes of this screen.</summary>
     public IReadOnlyList<string> AuthoringModes { get; } = [DvdVideoModeName, BluRayModeName];
@@ -80,6 +88,13 @@ public partial class DvdVideoViewModel
         new(BdmvAudioCodec.Lpcm, "LPCM stereo"),
     ];
 
+    /// <summary>Audio channel layouts supported for Blu-ray Video.</summary>
+    public IReadOnlyList<BdmvChoice<int>> AvailableBdmvAudioChannels { get; } =
+    [
+        new(2, "Stereo (2.0)"),
+        new(6, "Surround 5.1 (AC-3 640 kbit/s)"),
+    ];
+
     /// <summary>Disc type of the tree to author.</summary>
     public BdmvDiscTarget BdmvTarget
     {
@@ -105,17 +120,99 @@ public partial class DvdVideoViewModel
     public BdmvAudioCodec BdmvAudioCodec
     {
         get => _bdmvAudioCodec;
-        set => SetProperty(ref _bdmvAudioCodec, value);
+        set
+        {
+            if (SetProperty(ref _bdmvAudioCodec, value))
+            {
+                OnPropertyChanged(nameof(CanSelectBdmvSurround));
+                if (value == BdmvAudioCodec.Lpcm && _bdmvAudioChannels != 2)
+                {
+                    BdmvAudioChannels = 2;
+                }
+            }
+        }
     }
 
-    /// <summary>Average video bitrate in kbit/s.</summary>
+    /// <summary>Audio channel count (2 for stereo or LPCM, 6 for 5.1 AC-3).</summary>
+    public int BdmvAudioChannels
+    {
+        get => _bdmvAudioChannels;
+        set
+        {
+            int normalized = _bdmvAudioCodec == BdmvAudioCodec.Lpcm ? 2 : (value == 6 ? 6 : 2);
+            SetProperty(ref _bdmvAudioChannels, normalized);
+        }
+    }
+
+    /// <summary>True when AC-3 is selected and 5.1 surround channels can be chosen.</summary>
+    public bool CanSelectBdmvSurround => _bdmvAudioCodec == BdmvAudioCodec.Ac3;
+
+    /// <summary>Average video bitrate in kbit/s (used when <see cref="BdmvFitToDisc"/> is off).</summary>
     public int BdmvVideoBitrateKbps
     {
         get => _bdmvVideoBitrateKbps;
         set => SetProperty(ref _bdmvVideoBitrateKbps, Math.Clamp(value, 1000, 35000));
     }
 
-    /// <summary>Subtitle files (.srt) turned into PGS tracks, in order.</summary>
+    /// <summary>Plan average and peak H.264 video bitrates automatically to fit the disc capacity.</summary>
+    public bool BdmvFitToDisc
+    {
+        get => _bdmvFitToDisc;
+        set
+        {
+            if (SetProperty(ref _bdmvFitToDisc, value))
+            {
+                OnPropertyChanged(nameof(IsManualBdmvBitrateEnabled));
+            }
+        }
+    }
+
+    /// <summary>True when manual bitrate entry is active.</summary>
+    public bool IsManualBdmvBitrateEnabled => !_bdmvFitToDisc;
+
+    /// <summary>Import chapter timestamps from the source movie container instead of fixed intervals.</summary>
+    public bool BdmvUseSourceChapters
+    {
+        get => _bdmvUseSourceChapters;
+        set => SetProperty(ref _bdmvUseSourceChapters, value);
+    }
+
+    /// <summary>Automatically pass through embedded PGS subtitle streams discovered in source containers.</summary>
+    public bool BdmvImportEmbeddedSubtitles
+    {
+        get => _bdmvImportEmbeddedSubtitles;
+        set => SetProperty(ref _bdmvImportEmbeddedSubtitles, value);
+    }
+
+    /// <summary>Create an HDMV Interactive Graphics Top Menu clip (<c>00000</c>).</summary>
+    public bool BdmvCreateMenu
+    {
+        get => _bdmvCreateMenu;
+        set => SetProperty(ref _bdmvCreateMenu, value);
+    }
+
+    /// <summary>Custom title text on the Top Menu backdrop (blank uses a cleaned movie title).</summary>
+    public string BdmvMenuTitle
+    {
+        get => _bdmvMenuTitle;
+        set => SetProperty(ref _bdmvMenuTitle, value ?? string.Empty);
+    }
+
+    /// <summary>Optional subtitle line beneath <see cref="BdmvMenuTitle"/> on the Top Menu backdrop.</summary>
+    public string BdmvMenuSubtitle
+    {
+        get => _bdmvMenuSubtitle;
+        set => SetProperty(ref _bdmvMenuSubtitle, value ?? string.Empty);
+    }
+
+    /// <summary>Optional custom background image (PNG/JPG) for the Top Menu backdrop.</summary>
+    public string BdmvMenuBackgroundPath
+    {
+        get => _bdmvMenuBackgroundPath;
+        set => SetProperty(ref _bdmvMenuBackgroundPath, value ?? string.Empty);
+    }
+
+    /// <summary>Subtitle files (.srt or .sup) turned into PGS tracks, in order.</summary>
     public ObservableCollection<string> BdmvSubtitleFiles { get; } = new();
 
     /// <summary>One line about the movies chosen for the Blu-ray Video mode.</summary>
@@ -129,11 +226,17 @@ public partial class DvdVideoViewModel
     /// <summary>Replaces speech recognition in tests.</summary>
     public CdBurner.Core.DvdVideo.DvdSubtitleSourceResolver.SubtitleGenerator? BdmvSubtitleGenerator { get; set; }
 
-    /// <summary>Asks for a .srt file and adds it as a subtitle track.</summary>
+    /// <summary>Asks for a .srt or .sup file and adds it as a subtitle track.</summary>
     public RelayCommand AddBdmvSubtitleCommand { get; private set; } = null!;
 
     /// <summary>Removes the subtitle track given as parameter.</summary>
     public RelayCommand RemoveBdmvSubtitleCommand { get; private set; } = null!;
+
+    /// <summary>Chooses a custom background image for the Top Menu.</summary>
+    public RelayCommand BrowseBdmvMenuBackgroundCommand { get; private set; } = null!;
+
+    /// <summary>Clears the custom Top Menu background image path.</summary>
+    public RelayCommand ClearBdmvMenuBackgroundCommand { get; private set; } = null!;
 
     /// <summary>Authors the movies and builds the UDF 2.50 image (asks for the file name when no path is given).</summary>
     public AsyncRelayCommand BuildBdmvImageCommand { get; private set; } = null!;
@@ -148,6 +251,8 @@ public partial class DvdVideoViewModel
         BdmvSubtitleFiles.CollectionChanged += (_, _) => RemoveBdmvSubtitleCommand?.RaiseCanExecuteChanged();
         AddBdmvSubtitleCommand = new RelayCommand(_ => PickBdmvSubtitle(), _ => !IsBusy);
         RemoveBdmvSubtitleCommand = new RelayCommand(p => { if (p is string s) BdmvSubtitleFiles.Remove(s); }, _ => !IsBusy);
+        BrowseBdmvMenuBackgroundCommand = new RelayCommand(_ => PickBdmvMenuBackground(), _ => !IsBusy);
+        ClearBdmvMenuBackgroundCommand = new RelayCommand(_ => BdmvMenuBackgroundPath = string.Empty, _ => !IsBusy);
         BuildBdmvImageCommand = new AsyncRelayCommand(async param =>
         {
             string? path = param as string;
@@ -174,7 +279,7 @@ public partial class DvdVideoViewModel
         var dlg = new Microsoft.Win32.OpenFileDialog
         {
             Title = "Choose a subtitle file for the Blu-ray Video",
-            Filter = "SubRip subtitles (*.srt)|*.srt|All Files (*.*)|*.*"
+            Filter = "Subtitle files (*.srt;*.sup)|*.srt;*.sup|SubRip subtitles (*.srt)|*.srt|Blu-ray PGS subtitles (*.sup)|*.sup|All Files (*.*)|*.*"
         };
         if (dlg.ShowDialog() == true)
         {
@@ -182,7 +287,20 @@ public partial class DvdVideoViewModel
         }
     }
 
-    /// <summary>Adds a .srt file as a subtitle track (up to <see cref="BdmvAuthoringService.MaxSubtitleTracks"/>); false when it is not usable.</summary>
+    private void PickBdmvMenuBackground()
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "Choose a Top Menu background image",
+            Filter = "Image files (*.png;*.jpg;*.jpeg;*.bmp)|*.png;*.jpg;*.jpeg;*.bmp|All Files (*.*)|*.*"
+        };
+        if (dlg.ShowDialog() == true)
+        {
+            BdmvMenuBackgroundPath = dlg.FileName;
+        }
+    }
+
+    /// <summary>Adds a .srt or .sup file as a subtitle track (up to <see cref="BdmvAuthoringService.MaxSubtitleTracks"/>); false when it is not usable.</summary>
     public bool AddBdmvSubtitleFile(string path)
     {
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
@@ -213,10 +331,17 @@ public partial class DvdVideoViewModel
             VideoFormat = BdmvVideoFormat,
             FrameRate = BdmvVideoFormat == BdmvVideoFormat.Hd1080i ? BdmvFrameRate.Fps25 : BdmvFrameRate.Fps23976,
             AudioCodec = BdmvAudioCodec,
-            AudioChannels = 2,
+            AudioChannels = BdmvAudioCodec == BdmvAudioCodec.Lpcm ? 2 : BdmvAudioChannels,
             VideoBitrateKbps = BdmvVideoBitrateKbps,
             MaxVideoBitrateKbps = Math.Max(BdmvVideoBitrateKbps, 25000),
             ChapterIntervalSeconds = ChapterIntervalMinutes * 60,
+            UseSourceChapters = BdmvUseSourceChapters,
+            FitToDisc = BdmvFitToDisc,
+            ImportEmbeddedSubtitles = BdmvImportEmbeddedSubtitles,
+            CreateMenu = BdmvCreateMenu,
+            MenuTitle = string.IsNullOrWhiteSpace(BdmvMenuTitle) ? null : BdmvMenuTitle.Trim(),
+            MenuSubtitle = string.IsNullOrWhiteSpace(BdmvMenuSubtitle) ? null : BdmvMenuSubtitle.Trim(),
+            MenuBackgroundImagePath = string.IsNullOrWhiteSpace(BdmvMenuBackgroundPath) ? null : BdmvMenuBackgroundPath.Trim(),
             CustomFfmpegPath = string.IsNullOrWhiteSpace(CustomFfmpegPath) ? null : CustomFfmpegPath,
         };
         if (options.VolumeLabel.Length > 32)

@@ -12,7 +12,7 @@ public static partial class CliCommandRunner
     /// <summary>Tests replace FFmpeg with a fake runner for the current async flow.</summary>
     internal static readonly AsyncLocal<IExternalToolRunner?> BdmvToolRunnerOverride = new();
 
-    private static readonly string[] BdmvFlags = ["overwrite", "generate-subtitles", "fit-to-disc"];
+    private static readonly string[] BdmvFlags = ["overwrite", "generate-subtitles", "fit-to-disc", "import-subtitles"];
 
     private static readonly string[] BdmvOptions =
     [
@@ -124,6 +124,10 @@ public static partial class CliCommandRunner
         if (cmd.HasFlag("fit-to-disc"))
         {
             options.FitToDisc = true;
+        }
+        if (cmd.HasFlag("import-subtitles"))
+        {
+            options.ImportEmbeddedSubtitles = true;
         }
         if (cmd.GetOption("menu-title") is { } menuTitle)
         {
