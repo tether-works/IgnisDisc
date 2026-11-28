@@ -88,6 +88,15 @@
                                       SelectedValue="{Binding BdmvTarget}" />
                         </StackPanel>
                         <StackPanel Orientation="Horizontal" Margin="0,2,14,2">
+                            <TextBlock Text="Disc size:" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,6,0" />
+                            <ComboBox Width="210"
+                                      AutomationProperties.Name="Blu-ray disc capacity"
+                                      ItemsSource="{Binding AvailableBdmvCapacities}"
+                                      SelectedValuePath="Value"
+                                      DisplayMemberPath="Label"
+                                      SelectedValue="{Binding BdmvDualLayer}" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Margin="0,2,14,2">
                             <TextBlock Text="Picture:" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,6,0" />
                             <ComboBox Width="130"
                                       AutomationProperties.Name="Blu-ray picture format"
@@ -162,9 +171,31 @@
                                   VerticalAlignment="Center"
                                   Margin="0,2,14,2" />
                     </WrapPanel>
+                    <Border Margin="0,6,0,0"
+                            Padding="10,6"
+                            Background="{DynamicResource SurfaceBackgroundBrush}"
+                            BorderBrush="{DynamicResource CardBorderBrush}"
+                            BorderThickness="1"
+                            CornerRadius="6"
+                            Visibility="{Binding BdmvFitToDisc, Converter={StaticResource BoolToVis}}">
+                        <TextBlock Text="{Binding BdmvFitSummaryText}"
+                                   AutomationProperties.AutomationId="BdmvFitSummary"
+                                   AutomationProperties.Name="Blu-ray fit-to-disc readout"
+                                   TextWrapping="Wrap"
+                                   FontWeight="SemiBold"
+                                   Foreground="{Binding BdmvFitStatus, Converter={StaticResource CapacityStatusToBrushConverter}}" />
+                    </Border>
                     <WrapPanel Orientation="Horizontal"
                                Margin="0,6,0,0"
                                Visibility="{Binding BdmvCreateMenu, Converter={StaticResource BoolToVis}}">
+                        <CheckBox Content="Include scene-selection chapter pages"
+                                  AutomationProperties.Name="Include scene-selection chapter pages"
+                                  IsChecked="{Binding BdmvMenuScenes}"
+                                  IsEnabled="{Binding BdmvCreateMenu}"
+                                  ToolTip="Builds paginated Scene Selection chapter pages and a Subtitles Off/On toggle in the Top Menu."
+                                  Foreground="{DynamicResource TextPrimaryBrush}"
+                                  VerticalAlignment="Center"
+                                  Margin="0,2,14,2" />
                         <StackPanel Orientation="Horizontal" Margin="0,2,14,2">
                             <TextBlock Text="Menu title:" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,6,0" />
                             <TextBox Width="180"
@@ -195,11 +226,45 @@
                         </StackPanel>
                     </WrapPanel>
                     <WrapPanel Orientation="Horizontal" Margin="0,8,0,0">
+                        <StackPanel Orientation="Horizontal" Margin="0,2,12,2">
+                            <TextBlock Text="Burn To:"
+                                       FontWeight="SemiBold"
+                                       VerticalAlignment="Center"
+                                       Foreground="{DynamicResource TextSecondaryBrush}"
+                                       Margin="0,0,8,0" />
+                            <ComboBox Width="250"
+                                      AutomationProperties.Name="Blu-ray burn destination drive"
+                                      ItemsSource="{Binding AvailableRecorders}"
+                                      SelectedItem="{Binding SelectedRecorder}"
+                                      ToolTip="Select the optical drive to burn this Blu-ray disc to">
+                                <ComboBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="{Binding VolumePath}" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" Margin="0,0,6,0" />
+                                            <TextBlock Text="{Binding VendorId}" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,4,0" />
+                                            <TextBlock Text="{Binding ProductId}" Foreground="{DynamicResource TextPrimaryBrush}" />
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ComboBox.ItemTemplate>
+                            </ComboBox>
+                        </StackPanel>
+                        <CheckBox Content="Direct drive commands (experimental)"
+                                  AutomationProperties.Name="Blu-ray direct drive commands"
+                                  IsChecked="{Binding UseDirectDriveCommands}"
+                                  ToolTip="Burn the UDF 2.50 image with IgnisDisc's own drive commands instead of the Windows writer, then read the disc back to verify it."
+                                  Foreground="{DynamicResource TextPrimaryBrush}"
+                                  VerticalAlignment="Center"
+                                  Margin="0,2,12,2" />
                         <Button Content="Build Blu-ray Video Image..."
                                 AutomationProperties.Name="Build Blu-ray Video image"
                                 Command="{Binding BuildBdmvImageCommand}"
-                                Style="{StaticResource AccentButtonStyle}"
                                 ToolTip="Encodes the movies with FFmpeg, writes the BDMV files and packs them on a UDF 2.50 image. Nothing is burned."
+                                Margin="0,2,10,2" />
+                        <Button Content="Burn Blu-ray Disc"
+                                AutomationProperties.Name="Burn Blu-ray Disc"
+                                Command="{Binding BurnBdmvDiscCommand}"
+                                Style="{StaticResource AccentButtonStyle}"
+                                ToolTip="Authors the BDMV tree, packs a UDF 2.50 image, burns it to the selected drive, and verifies the written sectors."
                                 Margin="0,2,10,2" />
                         <Button Content="Cancel"
                                 AutomationProperties.Name="Cancel the Blu-ray Video build"

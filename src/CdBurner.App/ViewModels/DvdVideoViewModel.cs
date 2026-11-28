@@ -683,6 +683,7 @@ public partial class DvdVideoViewModel : ObservableObject
             {
                 OnPropertyChanged(nameof(IsSubtitleToolOfferVisible));
                 RefreshSubtitleRows();
+                RefreshBdmvFitPlan();
             }
         }
     }
@@ -1236,6 +1237,7 @@ public partial class DvdVideoViewModel : ObservableObject
                 InstallFfmpegCommand?.RaiseCanExecuteChanged();
                 InstallSubtitleToolCommand?.RaiseCanExecuteChanged();
                 BuildBdmvImageCommand?.RaiseCanExecuteChanged();
+                BurnBdmvDiscCommand?.RaiseCanExecuteChanged();
                 AddBdmvSubtitleCommand?.RaiseCanExecuteChanged();
                 RemoveBdmvSubtitleCommand?.RaiseCanExecuteChanged();
             }
@@ -1827,6 +1829,8 @@ public partial class DvdVideoViewModel : ObservableObject
         ClearSource();
         ResetState(); // ClearSource only resets when the path changed; a path already blank would leave the old plan
         _probedSeconds.Clear();
+        _bdmvProbedSeconds.Clear();
+        RefreshBdmvFitPlan();
         _useDualLayerDisc = false; // a choice for the last movies; the next ones start on the cheaper disc
         _dualLayer = false;
         OnPropertyChanged(nameof(UseDualLayerDisc));

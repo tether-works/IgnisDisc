@@ -3,6 +3,8 @@ using System.Text.Json;
 using CdBurner.App.ViewModels;
 using CdBurner.Cli;
 using CdBurner.Core.BluRayVideo;
+using CdBurner.Core.Compilation;
+using CdBurner.Core.Primitives;
 using CdBurner.Core.Subtitles;
 using CdBurner.Core.Tests;
 using CdBurner.Hardware.Devices;
@@ -490,5 +492,199 @@ public sealed class BdmvCliAndViewModelTests : IDisposable
         var tree = udf.Files.ToDictionary(kv => kv.Key.TrimStart('/'), kv => kv.Value);
         var validation = BdmvStructuralValidator.Validate(tree, avchd: false);
         Assert.True(validation.Errors.Count == 0, string.Join(Environment.NewLine, validation.Errors));
+    }
+
+    [Fact]
+    public async Task BluRayMode_SceneSelectionToggle_BuildsMultiPageSceneMenuIntoUdfImage()
+    {
+        var cues = new[] { new SrtCue(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), "Scene Sub") };
+        string sup = Path.Combine(_dir, "vm_scenes.sup");
+        using (var fs = File.Create(sup))
+        {
+            PgsSubtitleEncoder.WriteSup(PgsSubtitleEncoder.Encode(cues, 1920, 1080, BdmvFrameRate.Fps23976), fs);
+        }
+
+        var vm = new DvdVideoViewModel(_devices, new VirtualBurnEngine())
+        {
+            BdmvToolRunner = new MultiChapterFakeFfmpeg(sup, chapterCount: 10),
+            CustomFfmpegPath = FakeExe(),
+            UseFfmpegWhenAvailable = false,
+        };
+        vm.SelectedAuthoringMode = DvdVideoViewModel.BluRayModeName;
+        vm.BdmvCreateMenu = false;
+        vm.BdmvMenuScenes = true;
+        Assert.False(vm.CreateBdmvOptions().MenuScenes); // requires Top Menu
+
+        vm.BdmvCreateMenu = true;
+        vm.BdmvUseSourceChapters = true;
+        vm.BdmvImportEmbeddedSubtitles = true;
+        vm.SourceMediaFiles.Add(Movie("scene_movie.mkv"));
+        Assert.True(vm.CreateBdmvOptions().MenuScenes);
+
+        string iso = Path.Combine(_dir, "ui_scenes.iso");
+        string built = await vm.BuildBdmvImageAsync(iso);
+        Assert.Equal(iso, built);
+
+        var udf = new UdfTestWalker(File.ReadAllBytes(iso));
+        Assert.Equal(0x0250, udf.Revision);
+        var tree = udf.Files.ToDictionary(kv => kv.Key.TrimStart('/'), kv => kv.Value);
+        var validation = BdmvStructuralValidator.Validate(tree, avchd: false);
+        Assert.True(validation.Errors.Count == 0, string.Join(Environment.NewLine, validation.Errors));
+        Assert.Equal(4, validation.IgCompositions["00000"].Pages.Count);
+        Assert.Contains(validation.MovieObjectCommands[1], c => c.Kind == "PLAY_PL_PM");
+    }
+
+    [Fact]
+    public async Task BluRayMode_FitToDisc_UpdatesDurationBitrateAndFillForSingleAndDualLayerBdr()
+    {
+        var movie = Movie("epic.mkv");
+        var vm = new DvdVideoViewModel(_devices, new VirtualBurnEngine())
+        {
+            UseFfmpegWhenAvailable = false,
+            DurationProbe = (path, _) => Task.FromResult(path.EndsWith("long.mkv", StringComparison.OrdinalIgnoreCase) ? 72_000.0 : 10_800.0),
+        };
+        vm.SelectedAuthoringMode = DvdVideoViewModel.BluRayModeName;
+        vm.BdmvCreateMenu = true;
+        vm.BdmvFitToDisc = true;
+        vm.SourceMediaFiles.Add(movie);
+        await vm.BdmvFitEstimateTask;
+
+        Assert.Equal(TimeSpan.FromHours(3), vm.BdmvTotalDuration);
+        var plan25 = vm.BdmvFitPlan;
+        Assert.NotNull(plan25);
+        var expected25 = BdmvDiscFit.Plan(TimeSpan.FromHours(3), vm.CreateBdmvOptions());
+        Assert.Equal(expected25, plan25);
+        Assert.Equal(DvdVideoViewModel.Bdr25CapacityBytes, vm.BdmvDiscCapacityBytes);
+        Assert.Equal(CapacityStatus.FitsComfortably, vm.BdmvFitStatus);
+        Assert.Contains("03:00:00", vm.BdmvFitSummaryText);
+        Assert.Contains($"{plan25!.VideoBitrateKbps:N0} kbps avg", vm.BdmvFitSummaryText);
+        Assert.Contains("BD-R 25 GB", vm.BdmvFitSummaryText);
+
+        vm.BdmvDualLayer = true;
+        Assert.Equal(DvdVideoViewModel.Bdr50CapacityBytes, vm.BdmvDiscCapacityBytes);
+        var plan50 = vm.BdmvFitPlan;
+        Assert.NotNull(plan50);
+        Assert.True(plan50!.VideoBitrateKbps > plan25.VideoBitrateKbps);
+        Assert.Contains("BD-R DL 50 GB", vm.BdmvFitSummaryText);
+
+        // 20 hours exceeds BD-R 25 GB even at minimum bitrate, blocking burn until switched to 50 GB DL.
+        vm.BdmvDualLayer = false;
+        vm.SourceMediaFiles.Clear();
+        vm.SourceMediaFiles.Add(Movie("long.mkv"));
+        await vm.BdmvFitEstimateTask;
+
+        Assert.True(vm.IsBdmvTooLongForDisc);
+        Assert.Equal(CapacityStatus.ExceedsMediaCapacity, vm.BdmvFitStatus);
+        Assert.Contains("exceeds BD-R 25 GB", vm.BdmvFitSummaryText);
+        Assert.False(vm.BurnBdmvDiscCommand.CanExecute(null));
+
+        vm.BdmvDualLayer = true;
+        Assert.False(vm.IsBdmvTooLongForDisc);
+        Assert.Equal(CapacityStatus.FitsComfortably, vm.BdmvFitStatus);
+        Assert.True(vm.BurnBdmvDiscCommand.CanExecute(null));
+    }
+
+    [Fact]
+    public async Task BluRayMode_FitToDisc_ReadsDurationFromBdmvToolRunnerWhenDurationProbeIsUnset()
+    {
+        var cues = new[] { new SrtCue(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), "Line") };
+        string sup = Path.Combine(_dir, "probe_dur.sup");
+        using (var fs = File.Create(sup))
+        {
+            PgsSubtitleEncoder.WriteSup(PgsSubtitleEncoder.Encode(cues, 1920, 1080, BdmvFrameRate.Fps23976), fs);
+        }
+
+        var vm = new DvdVideoViewModel(_devices, new VirtualBurnEngine())
+        {
+            BdmvToolRunner = new MultiChapterFakeFfmpeg(sup, chapterCount: 2),
+            CustomFfmpegPath = FakeExe(),
+            UseFfmpegWhenAvailable = false,
+        };
+        vm.SelectedAuthoringMode = DvdVideoViewModel.BluRayModeName;
+        vm.BdmvFitToDisc = true;
+        vm.SourceMediaFiles.Add(Movie("probed.mkv"));
+        await vm.BdmvFitEstimateTask;
+
+        Assert.Equal(TimeSpan.FromSeconds(30), vm.BdmvTotalDuration);
+        Assert.NotNull(vm.BdmvFitPlan);
+        Assert.Contains("00:00:30", vm.BdmvFitSummaryText);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BluRayMode_BurnBdmvDisc_WritesUdf250IsoAndVerifiesOnVirtualBdr(bool useDirectDriveCommands)
+    {
+        var drive = _devices.GetRecorders().OfType<VirtualDiscRecorder>().First(r => r.UniqueId == "VDRV-01");
+        var medium = VirtualDiscMedium.CreateBlankBluRay(DiscMediaType.BdR);
+        drive.InsertMedia(medium);
+
+        var vm = new DvdVideoViewModel(_devices, new VirtualBurnEngine())
+        {
+            BdmvToolRunner = new FakeFfmpeg(),
+            CustomFfmpegPath = FakeExe(),
+            UseFfmpegWhenAvailable = false,
+            UseDirectDriveCommands = useDirectDriveCommands,
+            DirectBurnLogDirectory = Path.Combine(_dir, "bd_logs_" + useDirectDriveCommands),
+            VolumeLabel = "BD_BURN_TEST",
+        };
+        vm.SelectedAuthoringMode = DvdVideoViewModel.BluRayModeName;
+        vm.SourceMediaFiles.Add(Movie("feature.mp4"));
+
+        Assert.True(vm.BurnBdmvDiscCommand.CanExecute(null));
+        var result = await vm.BurnBdmvDiscAsync("VDRV-01");
+
+        Assert.True(result.Success, result.ErrorMessage);
+        Assert.True(result.Verified);
+        Assert.True(result.SectorsWritten > 0);
+        Assert.True(medium.IsFinalized);
+        Assert.False(vm.IsBusy);
+        Assert.Equal(100.0, vm.BurnProgress);
+        Assert.Contains("not claimed", vm.StatusMessage);
+
+        if (useDirectDriveCommands)
+        {
+            Assert.NotNull(vm.LastDirectBurnEngine);
+            Assert.Null(vm.LastDirectBurnEngine!.LastFallbackReason);
+            Assert.True(File.Exists(vm.LastDirectBurnEngine.LastLogPath));
+            Assert.Contains("Written with direct drive commands", vm.StatusMessage);
+        }
+        else
+        {
+            Assert.Null(vm.LastDirectBurnEngine);
+        }
+
+        byte[] discBytes = new byte[(long)medium.UsedSectors * OpticalConstants.DataSectorSize];
+        medium.ReadSectors(0, medium.UsedSectors, discBytes);
+        var udf = new UdfTestWalker(discBytes);
+        Assert.Equal(0x0250, udf.Revision);
+        Assert.Contains("/BDMV/index.bdmv", udf.Files.Keys);
+        Assert.Contains("/BDMV/STREAM/00000.m2ts", udf.Files.Keys);
+        Assert.Contains("/CERTIFICATE/id.bdmv", udf.Files.Keys);
+        var validation = BdmvStructuralValidator.Validate(udf.Files.ToDictionary(kv => kv.Key.TrimStart('/'), kv => kv.Value), avchd: false);
+        Assert.True(validation.Errors.Count == 0, string.Join(Environment.NewLine, validation.Errors));
+    }
+
+    [Fact]
+    public async Task BluRayMode_BurnBdmvDisc_RefusesNonBluRayDiscBeforeAuthoring()
+    {
+        var drive = _devices.GetRecorders().OfType<VirtualDiscRecorder>().First(r => r.UniqueId == "VDRV-01");
+        drive.InsertMedia(VirtualDiscMedium.CreateBlankCdR700());
+        var runner = new FakeFfmpeg();
+
+        var vm = new DvdVideoViewModel(_devices, new VirtualBurnEngine())
+        {
+            BdmvToolRunner = runner,
+            CustomFfmpegPath = FakeExe(),
+            UseFfmpegWhenAvailable = false,
+        };
+        vm.SelectedAuthoringMode = DvdVideoViewModel.BluRayModeName;
+        vm.SourceMediaFiles.Add(Movie("feature.mp4"));
+
+        var result = await vm.BurnBdmvDiscAsync("VDRV-01");
+
+        Assert.False(result.Success);
+        Assert.Contains("Blu-ray", result.ErrorMessage);
+        Assert.Empty(runner.Calls); // refused before running FFmpeg
     }
 }
