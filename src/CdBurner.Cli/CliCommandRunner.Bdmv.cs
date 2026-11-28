@@ -12,7 +12,7 @@ public static partial class CliCommandRunner
     /// <summary>Tests replace FFmpeg with a fake runner for the current async flow.</summary>
     internal static readonly AsyncLocal<IExternalToolRunner?> BdmvToolRunnerOverride = new();
 
-    private static readonly string[] BdmvFlags = ["overwrite", "generate-subtitles", "fit-to-disc", "import-subtitles"];
+    private static readonly string[] BdmvFlags = ["overwrite", "generate-subtitles", "fit-to-disc", "import-subtitles", "menu-scenes"];
 
     private static readonly string[] BdmvOptions =
     [
@@ -129,6 +129,12 @@ public static partial class CliCommandRunner
         {
             options.ImportEmbeddedSubtitles = true;
         }
+        bool menuScenes = cmd.HasFlag("menu-scenes");
+        if (menuScenes)
+        {
+            options.MenuScenes = true;
+            options.CreateMenu = true;
+        }
         if (cmd.GetOption("menu-title") is { } menuTitle)
         {
             options.MenuTitle = menuTitle;
@@ -146,12 +152,17 @@ public static partial class CliCommandRunner
         }
         if (cmd.GetOption("menu") is { } menuOpt)
         {
-            options.CreateMenu = menuOpt.Trim().ToLowerInvariant() switch
+            bool menuEnabled = menuOpt.Trim().ToLowerInvariant() switch
             {
                 "on" or "true" or "1" or "yes" => true,
                 "off" or "false" or "0" or "no" => false,
                 _ => throw new CommandLineException($"Invalid --menu '{menuOpt}'. Use on or off.")
             };
+            if (!menuEnabled && menuScenes)
+            {
+                throw new CommandLineException("Cannot combine --menu-scenes with --menu off.");
+            }
+            options.CreateMenu = menuEnabled;
         }
 
         foreach (string raw in cmd.GetOptions("subtitle-track"))
@@ -265,6 +276,7 @@ public static partial class CliCommandRunner
                     audio = options.AudioCodec.ToString(),
                     udfRevision = outputIsIso ? "2.50" : null,
                     hasMenu = options.CreateMenu,
+                    hasMenuScenes = options.MenuScenes,
                     titleCount = movies.Count,
                     clips = result.Clips.Select(c => new { clipName = c.ClipName, sourcePackets = c.SourcePackets, entryPoints = c.EntryPoints, subtitles = c.Subtitles }).ToArray(),
                     files = result.GeneratedFiles,

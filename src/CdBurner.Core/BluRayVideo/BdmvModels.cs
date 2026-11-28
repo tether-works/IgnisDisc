@@ -61,6 +61,11 @@ public enum BdmvVideoFormat
 /// <param name="GenerateWithWhisper">Make the .srt with the speech-recognition service when <paramref name="SourcePath"/> is empty.</param>
 public sealed record BdmvSubtitleSpec(string? SourcePath, string Language = "eng", bool GenerateWithWhisper = false);
 
+/// <summary>One selectable chapter entry shown on a Blu-ray Interactive Graphics scene-selection menu page.</summary>
+/// <param name="MarkIndex">Zero-based <c>PlayListMark</c> index in the feature playlist (<c>00001.mpls</c>).</param>
+/// <param name="Label">Display title rendered on the scene button.</param>
+public sealed record BdmvMenuScene(int MarkIndex, string Label);
+
 /// <summary>Settings for <see cref="BdmvAuthoringService"/>.</summary>
 public sealed class BdmvAuthoringOptions
 {
@@ -100,8 +105,11 @@ public sealed class BdmvAuthoringOptions
     /// <summary>Plan the average and peak video bitrate automatically so all movies fit inside <see cref="CapacityBytes"/>.</summary>
     public bool FitToDisc { get; set; }
 
-    /// <summary>Create a 1-page HDMV Interactive Graphics Top Menu clip (<c>00000</c>) with Play / Play with Subtitles buttons.</summary>
+    /// <summary>Create an HDMV Interactive Graphics Top Menu clip (<c>00000</c>).</summary>
     public bool CreateMenu { get; set; }
+
+    /// <summary>Build a multi-page HDMV Interactive Graphics menu with Scene Selection pages and a Subtitles Off/On toggle when <see cref="CreateMenu"/> is true.</summary>
+    public bool MenuScenes { get; set; }
 
     /// <summary>Title text rendered on the Top Menu backdrop when <see cref="CreateMenu"/> is true; null derives a cleaned title from the first movie or volume label.</summary>
     public string? MenuTitle { get; set; }

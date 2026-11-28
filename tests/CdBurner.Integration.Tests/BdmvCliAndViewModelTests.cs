@@ -219,6 +219,85 @@ public sealed class BdmvCliAndViewModelTests : IDisposable
         Assert.Equal(1, root.GetProperty("clips")[1].GetProperty("subtitles").GetInt32());
     }
 
+    [Fact]
+    public async Task AuthorBdmv_MenuScenesFlag_BuildsMultiPageSceneMenuEndToEnd()
+    {
+        var cues = new[] { new SrtCue(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), "Scene Sub") };
+        var encoded = PgsSubtitleEncoder.Encode(cues, 1920, 1080, BdmvFrameRate.Fps23976);
+        string sup = Path.Combine(_dir, "scenes_sub.sup");
+        using (var fs = File.Create(sup))
+        {
+            PgsSubtitleEncoder.WriteSup(encoded, fs);
+        }
+
+        CliCommandRunner.BdmvToolRunnerOverride.Value = new MultiChapterFakeFfmpeg(sup, chapterCount: 10);
+        string outDir = Path.Combine(_dir, "bd_menu_scenes");
+
+        var (exit, stdout, stderr) = await RunCliAsync(
+            "author-bdmv", "--input", Movie(), "--output", outDir, "--ffmpeg", FakeExe(),
+            "--chapters", "source", "--import-subtitles", "--menu-scenes", "--json");
+
+        Assert.True(exit == 0, stderr + stdout);
+        using var json = JsonDocument.Parse(stdout);
+        var root = json.RootElement;
+        Assert.True(root.GetProperty("success").GetBoolean());
+        Assert.True(root.GetProperty("hasMenu").GetBoolean());
+        Assert.True(root.GetProperty("hasMenuScenes").GetBoolean());
+
+        var validation = BdmvStructuralValidator.Validate(ReadTree(outDir), avchd: false);
+        Assert.True(validation.Errors.Count == 0, string.Join(Environment.NewLine, validation.Errors));
+        var ics = validation.IgCompositions["00000"];
+        Assert.Equal(4, ics.Pages.Count); // Page 0 (Main Off) + Pages 1..2 (10 chapters) + Page 3 (Main On)
+        Assert.Contains(validation.MovieObjectCommands[1], c => c.Kind == "PLAY_PL_PM");
+    }
+
+    [Fact]
+    public async Task AuthorBdmv_MenuScenesCombinedWithMenuOff_IsRefused()
+    {
+        CliCommandRunner.BdmvToolRunnerOverride.Value = new FakeFfmpeg();
+        var (exit, _, stderr) = await RunCliAsync(
+            "author-bdmv", "--input", Movie(), "--output", Path.Combine(_dir, "bd_bad_scenes"),
+            "--ffmpeg", FakeExe(), "--menu", "off", "--menu-scenes");
+
+        Assert.NotEqual(0, exit);
+        Assert.Contains("--menu-scenes", stderr);
+        Assert.Contains("--menu off", stderr);
+    }
+
+    private sealed class MultiChapterFakeFfmpeg(string supPath, int chapterCount) : IExternalToolRunner
+    {
+        public Task<int> RunAsync(string executablePath, IReadOnlyList<string> arguments, string workingDirectory, Action<string>? onOutputLine, CancellationToken cancellationToken)
+        {
+            if (arguments.Contains("-encoders"))
+            {
+                onOutputLine?.Invoke(" V....D libx264              libx264 H.264 / AVC");
+                onOutputLine?.Invoke(" A....D ac3                  ATSC A/52A (AC-3)");
+                return Task.FromResult(0);
+            }
+            if (CdBurner.Core.DvdVideo.HdrToneMapping.IsProbe(arguments))
+            {
+                onOutputLine?.Invoke("  Duration: 00:00:30.00, start: 0.000000");
+                for (int i = 0; i < chapterCount; i++)
+                {
+                    onOutputLine?.Invoke($"    Chapter #0:{i}: start {i * 2}.000000, end {(i + 1) * 2}.000000");
+                    onOutputLine?.Invoke("    Metadata:");
+                    onOutputLine?.Invoke($"      title           : Scene {i + 1}");
+                }
+                onOutputLine?.Invoke("  Stream #0:0: Video: h264 (High), yuv420p(tv, bt709), 1920x1080, 23.98 fps");
+                onOutputLine?.Invoke("  Stream #0:4(eng): Subtitle: hdmv_pgs_subtitle");
+                return Task.FromResult(1);
+            }
+            if (arguments.Contains("sup"))
+            {
+                File.Copy(supPath, arguments[^1], overwrite: true);
+                return Task.FromResult(0);
+            }
+            int frames = arguments.Contains("-loop") ? 48 : 24 * 30;
+            File.WriteAllBytes(arguments[^1], SyntheticTransportStream.Create(frames));
+            return Task.FromResult(0);
+        }
+    }
+
     private sealed class EmbeddedSubFakeFfmpeg(string supPath) : IExternalToolRunner
     {
         public Task<int> RunAsync(string executablePath, IReadOnlyList<string> arguments, string workingDirectory, Action<string>? onOutputLine, CancellationToken cancellationToken)

@@ -101,6 +101,10 @@ public sealed class BdmvAuthoringService
         {
             return $"Menu background image not found: {options.MenuBackgroundImagePath}";
         }
+        if (options.MenuScenes && !options.CreateMenu)
+        {
+            return "Scene-selection menu pages require CreateMenu to be enabled.";
+        }
         return null;
     }
 
@@ -198,28 +202,34 @@ public sealed class BdmvAuthoringService
             }
 
             int movieBaseIndex = effectiveOptions.CreateMenu ? 1 : 0;
+            IReadOnlyList<BdmvMenuScene> firstTitleScenes = Array.Empty<BdmvMenuScene>();
             for (int i = 0; i < inputPaths.Count; i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 double baseline = 2 + 90.0 * i / inputPaths.Count;
                 double share = 90.0 / inputPaths.Count;
-                var summary = await AuthorClipAsync(
+                var (summary, clipScenes) = await AuthorClipAsync(
                     ffmpeg, inputPaths[i], movieBaseIndex + i, probes[i], bdmv, tempDir, effectiveOptions, notes, generated,
                     pct => progress?.Report((baseline + share * pct, $"Title {i + 1} of {inputPaths.Count}")),
                     cancellationToken).ConfigureAwait(false);
+                if (i == 0)
+                {
+                    firstTitleScenes = clipScenes;
+                }
                 clips.Add(summary);
             }
 
+            var titleClips = clips.ToList();
             if (effectiveOptions.CreateMenu)
             {
                 progress?.Report((93, "Authoring Blu-ray Top Menu..."));
-                bool hasSubtitles = clips.Any(c => c.Subtitles > 0);
+                bool hasSubtitles = titleClips.Any(c => c.Subtitles > 0);
                 var menuSummary = await AuthorMenuClipAsync(
-                    ffmpeg, inputPaths[0], probes[0], bdmv, tempDir, effectiveOptions, hasSubtitles, notes, generated, cancellationToken).ConfigureAwait(false);
+                    ffmpeg, inputPaths[0], probes[0], bdmv, tempDir, effectiveOptions, hasSubtitles, firstTitleScenes, notes, generated, cancellationToken).ConfigureAwait(false);
                 clips.Insert(0, menuSummary);
             }
 
-            WriteNavigationFiles(outputRoot, bdmv, effectiveOptions, inputPaths, generated);
+            WriteNavigationFiles(outputRoot, bdmv, effectiveOptions, inputPaths, titleClips, generated);
 
             long total = generated.Sum(f => new FileInfo(Path.Combine(outputRoot, f.Replace('/', Path.DirectorySeparatorChar))).Length);
             long capacity = CapacityFor(options);
@@ -304,6 +314,7 @@ public sealed class BdmvAuthoringService
             UseSourceChapters = source.UseSourceChapters,
             FitToDisc = source.FitToDisc,
             CreateMenu = source.CreateMenu,
+            MenuScenes = source.MenuScenes,
             MenuTitle = source.MenuTitle,
             MenuSubtitle = source.MenuSubtitle,
             MenuBackgroundImagePath = source.MenuBackgroundImagePath,
@@ -327,6 +338,7 @@ public sealed class BdmvAuthoringService
         string tempDir,
         BdmvAuthoringOptions options,
         bool hasSubtitles,
+        IReadOnlyList<BdmvMenuScene> firstTitleScenes,
         List<string> notes,
         List<string> generated,
         CancellationToken cancellationToken)
@@ -372,7 +384,17 @@ public sealed class BdmvAuthoringService
 
         long igPts = pictureStart;
         long igDts = Math.Max(0, pictureStart - 9_000);
-        var igSets = BdmvIgMenuEncoder.BuildTopMenuDisplaySets(options.VideoFormat, options.FrameRate, hasSubtitles, igPts, igDts);
+        IReadOnlyList<PgsDisplaySet> igSets;
+        BdmvIgBudgetSummary? multiPageBudget = null;
+        if (options.MenuScenes)
+        {
+            igSets = BdmvIgMenuEncoder.BuildMultiPageMenuDisplaySets(
+                options.VideoFormat, options.FrameRate, firstTitleScenes, hasSubtitles, igPts, igDts, out multiPageBudget);
+        }
+        else
+        {
+            igSets = BdmvIgMenuEncoder.BuildTopMenuDisplaySets(options.VideoFormat, options.FrameRate, hasSubtitles, igPts, igDts);
+        }
 
         var streams = new BdmvClipStreams(
             BdmvClipStreams.PrimaryVideoPid,
@@ -401,7 +423,16 @@ public sealed class BdmvAuthoringService
         byte[] mpls = BdmvBinaryWriters.WritePlaylist(options.Target, clipName, facts.StartPts45k, facts.EndPts45k, streams, chapterIntervalSeconds: 0, stillMode: 2);
         WriteBoth(bdmv, "CLIPINF", clipName + ClipInfoExtension(options.Target), clpi, generated);
         WriteBoth(bdmv, "PLAYLIST", clipName + PlaylistExtension(options.Target), mpls, generated);
-        notes.Add($"Top Menu clip {clipName}: {(hasSubtitles ? "Play Film + Play with Subtitles" : "Play Film")} buttons, {facts.SourcePackets:N0} source packets.");
+        if (multiPageBudget != null)
+        {
+            notes.Add(
+                $"Top Menu clip {clipName}: {multiPageBudget.PageCount} IG page(s) ({multiPageBudget.ScenePageCount} scene page(s), {firstTitleScenes.Count} chapter(s)), " +
+                $"subtitles toggle {(hasSubtitles ? "enabled" : "hidden")}, coded {multiPageBudget.CodedDataBytes:N0} B / decoded {multiPageBudget.DecodedBitmapBytes:N0} B, {facts.SourcePackets:N0} source packets.");
+        }
+        else
+        {
+            notes.Add($"Top Menu clip {clipName}: {(hasSubtitles ? "Play Film + Play with Subtitles" : "Play Film")} buttons, {facts.SourcePackets:N0} source packets.");
+        }
         return new BdmvClipSummary(clipName, facts.SourcePackets, facts.StartPts45k, facts.EndPts45k, facts.EntryPoints.Count, 0);
     }
 
@@ -454,7 +485,7 @@ public sealed class BdmvAuthoringService
         return fs.Read(header) == 4 && header[0] == 0x89 && header[1] == 0x50 && header[2] == 0x4E && header[3] == 0x47;
     }
 
-    private async Task<BdmvClipSummary> AuthorClipAsync(
+    private async Task<(BdmvClipSummary Summary, IReadOnlyList<BdmvMenuScene> Scenes)> AuthorClipAsync(
         string ffmpeg,
         string input,
         int index,
@@ -610,20 +641,62 @@ public sealed class BdmvAuthoringService
         generated.Add(streamRel);
         clipProgress(0.9);
 
-        IReadOnlyList<long>? chapterMarks = null;
-        if (options.UseSourceChapters && sourceInfo.Chapters.Count > 0)
-        {
-            chapterMarks = sourceInfo.Chapters
-                .Select(ch => facts.StartPts45k + (long)Math.Round(ch.Start.TotalSeconds * BdmvBinaryWriters.Clock45k))
-                .ToList();
-        }
+        var (chapterMarks, scenes) = BuildScenesForClip(facts, sourceInfo, options);
 
         byte[] clpi = BdmvBinaryWriters.WriteClipInfo(options.Target, streams, facts);
         byte[] mpls = BdmvBinaryWriters.WritePlaylist(options.Target, clipName, facts.StartPts45k, facts.EndPts45k, streams, options.ChapterIntervalSeconds, chapterMarks);
         WriteBoth(bdmv, "CLIPINF", clipName + ClipInfoExtension(options.Target), clpi, generated);
         WriteBoth(bdmv, "PLAYLIST", clipName + PlaylistExtension(options.Target), mpls, generated);
         notes.Add($"Clip {clipName}: {facts.SourcePackets:N0} source packets, {facts.EntryPoints.Count} entry points, {tracks.Count} subtitle track(s) from '{Path.GetFileName(input)}'.");
-        return new BdmvClipSummary(clipName, facts.SourcePackets, facts.StartPts45k, facts.EndPts45k, facts.EntryPoints.Count, tracks.Count);
+        return (new BdmvClipSummary(clipName, facts.SourcePackets, facts.StartPts45k, facts.EndPts45k, facts.EntryPoints.Count, tracks.Count), scenes);
+    }
+
+    private static (IReadOnlyList<long>? CustomMarks45k, IReadOnlyList<BdmvMenuScene> Scenes) BuildScenesForClip(
+        BdmvStreamFacts facts,
+        BdmvSourceInfo sourceInfo,
+        BdmvAuthoringOptions options)
+    {
+        if (options.UseSourceChapters && sourceInfo.Chapters.Count > 0)
+        {
+            var rawMarks = sourceInfo.Chapters
+                .Select(ch => facts.StartPts45k + (long)Math.Round(ch.Start.TotalSeconds * BdmvBinaryWriters.Clock45k))
+                .ToList();
+            var acceptedMarks = BdmvBinaryWriters.BuildPlaylistMarks45k(
+                facts.StartPts45k, facts.EndPts45k, options.ChapterIntervalSeconds, rawMarks);
+
+            var scenes = new List<BdmvMenuScene>(acceptedMarks.Count);
+            string firstLabel = sourceInfo.Chapters[0].Start <= TimeSpan.FromSeconds(1) && !string.IsNullOrWhiteSpace(sourceInfo.Chapters[0].Title)
+                ? sourceInfo.Chapters[0].Title!.Trim()
+                : "Chapter 1";
+            scenes.Add(new BdmvMenuScene(0, firstLabel));
+
+            long lastAccepted = facts.StartPts45k;
+            long maxMark = facts.EndPts45k - 2 * BdmvBinaryWriters.Clock45k;
+            int markIndex = 1;
+            for (int c = 0; c < sourceInfo.Chapters.Count && markIndex < acceptedMarks.Count; c++)
+            {
+                long raw = rawMarks[c];
+                if (raw > lastAccepted && raw < maxMark)
+                {
+                    string label = !string.IsNullOrWhiteSpace(sourceInfo.Chapters[c].Title)
+                        ? sourceInfo.Chapters[c].Title!.Trim()
+                        : $"Chapter {markIndex + 1}";
+                    scenes.Add(new BdmvMenuScene(markIndex, label));
+                    lastAccepted = raw;
+                    markIndex++;
+                }
+            }
+            return (rawMarks, scenes);
+        }
+
+        var generatedMarks = BdmvBinaryWriters.BuildPlaylistMarks45k(
+            facts.StartPts45k, facts.EndPts45k, options.ChapterIntervalSeconds, customMarks45k: null);
+        var generatedScenes = new List<BdmvMenuScene>(generatedMarks.Count);
+        for (int i = 0; i < generatedMarks.Count; i++)
+        {
+            generatedScenes.Add(new BdmvMenuScene(i, $"Chapter {i + 1}"));
+        }
+        return (null, generatedScenes);
     }
 
     private static void WriteBoth(string bdmv, string folder, string fileName, byte[] data, List<string> generated)
@@ -634,7 +707,13 @@ public sealed class BdmvAuthoringService
         generated.Add($"BDMV/BACKUP/{folder}/{fileName}");
     }
 
-    private static void WriteNavigationFiles(string outputRoot, string bdmv, BdmvAuthoringOptions options, IReadOnlyList<string> inputs, List<string> generated)
+    private static void WriteNavigationFiles(
+        string outputRoot,
+        string bdmv,
+        BdmvAuthoringOptions options,
+        IReadOnlyList<string> inputs,
+        IReadOnlyList<BdmvClipSummary> titleClips,
+        List<string> generated)
     {
         int titles = inputs.Count;
         byte[] index = BdmvBinaryWriters.WriteIndex(options.Target, options.VideoFormat, options.FrameRate, titles, options.CreateMenu);
@@ -649,12 +728,36 @@ public sealed class BdmvAuthoringService
             ]);
             for (int i = 0; i < titles; i++)
             {
-                objects.Add(
-                [
-                    BdmvBinaryWriters.SetStreamCommand(audioStream: 1),
-                    BdmvBinaryWriters.PlayPlaylistCommand(i + 1),
-                    BdmvBinaryWriters.JumpTitleCommand(0),
-                ]);
+                if (options.MenuScenes)
+                {
+                    var cmds = new List<byte[]>();
+                    bool titleHasSubtitles = i < titleClips.Count && titleClips[i].Subtitles > 0;
+                    if (titleHasSubtitles)
+                    {
+                        cmds.Add(BdmvBinaryWriters.CompareCommand(HdmvCompareOp.Equal, BdmvIgMenuEncoder.SubtitleEnabledGpr, 1));
+                        cmds.Add(BdmvBinaryWriters.SetStreamCommand(audioStream: 1, pgStream: 1, pgDisplay: true));
+                        cmds.Add(BdmvBinaryWriters.CompareCommand(HdmvCompareOp.NotEqual, BdmvIgMenuEncoder.SubtitleEnabledGpr, 1));
+                        cmds.Add(BdmvBinaryWriters.SetStreamCommand(audioStream: 1, pgStream: 1, pgDisplay: false));
+                    }
+                    else
+                    {
+                        cmds.Add(BdmvBinaryWriters.SetStreamCommand(audioStream: 1));
+                    }
+                    cmds.Add(i == 0
+                        ? BdmvBinaryWriters.PlayPlaylistMarkCommand(1, BdmvIgMenuEncoder.ChapterMarkGpr)
+                        : BdmvBinaryWriters.PlayPlaylistCommand(i + 1));
+                    cmds.Add(BdmvBinaryWriters.JumpTitleCommand(0));
+                    objects.Add(cmds);
+                }
+                else
+                {
+                    objects.Add(
+                    [
+                        BdmvBinaryWriters.SetStreamCommand(audioStream: 1),
+                        BdmvBinaryWriters.PlayPlaylistCommand(i + 1),
+                        BdmvBinaryWriters.JumpTitleCommand(0),
+                    ]);
+                }
             }
         }
         else

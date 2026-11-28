@@ -19,6 +19,56 @@ internal sealed class BdmvStructuralValidator
 
     public sealed record ScannedSegment(byte Type, long Pts90k, long? Dts90k, byte[] Body, long Spn);
 
+    public sealed record ParsedHdmvCommand(
+        byte OpCount,
+        byte Group,
+        byte SubGroup,
+        bool Imm1,
+        bool Imm2,
+        byte BranchOpt,
+        byte CompareOpt,
+        byte SetOpt,
+        uint Dst,
+        uint Src,
+        string Kind);
+
+    public sealed record ParsedIgButton(
+        ushort Id,
+        ushort NumericSelectValue,
+        bool AutoAction,
+        ushort X,
+        ushort Y,
+        ushort UpperId,
+        ushort LowerId,
+        ushort LeftId,
+        ushort RightId,
+        ushort NormalStartObj,
+        ushort NormalEndObj,
+        ushort SelectedStartObj,
+        ushort SelectedEndObj,
+        ushort ActivatedStartObj,
+        ushort ActivatedEndObj,
+        IReadOnlyList<ParsedHdmvCommand> Commands);
+
+    public sealed record ParsedIgBog(ushort DefaultValidButtonId, IReadOnlyList<ParsedIgButton> Buttons);
+
+    public sealed record ParsedIgPage(
+        byte PageId,
+        ushort DefaultSelectedButtonId,
+        ushort DefaultActivatedButtonId,
+        byte PaletteIdRef,
+        IReadOnlyList<ParsedIgBog> Bogs);
+
+    public sealed record ParsedIgComposition(
+        int VideoWidth,
+        int VideoHeight,
+        int FrameRateCode,
+        IReadOnlyList<ParsedIgPage> Pages,
+        int IcsBodyBytes,
+        int CodedDataBytes,
+        long DecodedBitmapBytes,
+        int UniqueObjectCount);
+
     public sealed class ClipScan
     {
         public long Packets;
@@ -34,6 +84,10 @@ internal sealed class BdmvStructuralValidator
 
     public List<string> Errors { get; } = new();
     public Dictionary<string, ClipScan> Scans { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public List<IReadOnlyList<ParsedHdmvCommand>> MovieObjectCommands { get; } = new();
+    public Dictionary<string, ParsedIgComposition> IgCompositions { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, int> PlaylistMarkCounts { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public int TitleCount { get; private set; }
 
     private readonly IReadOnlyDictionary<string, byte[]> _files;
     private readonly bool _avchd;
@@ -92,6 +146,13 @@ internal sealed class BdmvStructuralValidator
         {
             CheckPlaylist(mplsPath);
         }
+        foreach (var (clipName, scan) in Scans)
+        {
+            if (scan.Segments.Any(s => s.Type == 0x18))
+            {
+                ValidateIgDisplaySet(clipName, scan);
+            }
+        }
         CheckBackupsAndCertificate();
     }
 
@@ -126,6 +187,7 @@ internal sealed class BdmvStructuralValidator
             Expect(index[p] >> 6 == 1, "first-playback and top-menu entries are HDMV objects");
         }
         int titles = U16(index, p);
+        TitleCount = titles;
         p += 2;
         Expect(tableLength == 12 + 12 + 2 + 12 * titles, "index table length matches the title count");
         bool hasMenu = firstInteractive && topInteractive && playlistCount == titles + 1;
@@ -143,32 +205,13 @@ internal sealed class BdmvStructuralValidator
             int commands = U16(mobj, q + 2);
             q += 4;
             var objPls = new List<int>();
+            var parsedCmds = new List<ParsedHdmvCommand>(commands);
             for (int c = 0; c < commands; c++, q += 12)
             {
-                byte b0 = mobj[q], b1 = mobj[q + 1], b2 = mobj[q + 2], b3 = mobj[q + 3];
-                bool isPlayPl = b0 >> 5 == 1 && ((b0 >> 3) & 3) == 0 && (b0 & 7) == 2 && (b1 & 0x0F) == 0 && (b1 & 0x80) != 0;
-                bool isSetStream = b0 == 0x51 && b1 == 0xC0 && b2 == 0x00 && b3 == 0x01;
-                bool isJumpTitle = b0 == 0x21 && b1 == 0x81;
-                bool isGoto = b0 == 0x20 && b1 == 0x81;
-                bool isBreak = b0 == 0x00 && b1 == 0x02;
-                Expect(isPlayPl || isSetStream || isJumpTitle || isGoto || isBreak, $"object {o}: command {c} is not a recognised HDMV command");
-                if (isPlayPl)
-                {
-                    int pl = (int)U32(mobj, q + 4);
-                    objPls.Add(pl);
-                    Expect(_files.ContainsKey($"BDMV/PLAYLIST/{pl:D5}{ListExt}"), $"object {o} plays a playlist ({pl:D5}) that exists");
-                }
-                else if (isJumpTitle)
-                {
-                    uint targetTitle = U32(mobj, q + 4);
-                    Expect(targetTitle <= titles, $"object {o}: JumpTitle({targetTitle}) out of range 0..{titles}");
-                }
-                else if (isGoto)
-                {
-                    uint targetLine = U32(mobj, q + 4);
-                    Expect(targetLine < commands, $"object {o}: Goto({targetLine}) out of range 0..{commands - 1}");
-                }
+                var cmd = ParseAndValidateHdmvCommand(mobj, q, c, commands, isInteractiveGraphics: false, $"object {o}", objPls);
+                parsedCmds.Add(cmd);
             }
+            MovieObjectCommands.Add(parsedCmds);
             objectPlaylists.Add(objPls);
         }
         Expect(q == mobj.Length, "movie objects fill the file exactly");
@@ -523,20 +566,194 @@ internal sealed class BdmvStructuralValidator
         {
             byte[] body = b.AsSpan(payloadAt + 3, size).ToArray();
             scan.Segments.Add(new ScannedSegment(type, pts, dts, body, spn));
-            if (type == 0x18)
-            {
-                ValidateIcs(name, body);
-            }
         }
     }
 
-    private void ValidateIcs(string name, byte[] body)
+    private ParsedHdmvCommand ParseAndValidateHdmvCommand(
+        byte[] data,
+        int at,
+        int cmdIndex,
+        int cmdCount,
+        bool isInteractiveGraphics,
+        string scope,
+        List<int>? playedPlaylists)
     {
+        byte b0 = data[at], b1 = data[at + 1], b2 = data[at + 2], b3 = data[at + 3];
+        byte opCnt = (byte)(b0 >> 5);
+        byte grp = (byte)((b0 >> 3) & 0x03);
+        byte subGrp = (byte)(b0 & 0x07);
+        bool imm1 = (b1 & 0x80) != 0;
+        bool imm2 = (b1 & 0x40) != 0;
+        byte branchOpt = (byte)(b1 & 0x0F);
+        byte cmpOpt = (byte)(b2 & 0x0F);
+        byte setOpt = (byte)(b3 & 0x1F);
+        uint dst = U32(data, at + 4);
+        uint src = U32(data, at + 8);
+
+        Expect((b1 & 0x30) == 0 && (b2 & 0xF0) == 0 && (b3 & 0xE0) == 0, $"{scope}: command {cmdIndex} sets reserved opcode bits");
+
+        string kind = "UNKNOWN";
+        if (grp == 0) // BRANCH
+        {
+            if (subGrp == 0) // GOTO
+            {
+                if (branchOpt == 0 && opCnt == 0)
+                {
+                    kind = "NOP";
+                }
+                else if (branchOpt == 1 && opCnt == 1 && imm1)
+                {
+                    kind = "GOTO";
+                    Expect(dst < cmdCount, $"{scope}: Goto({dst}) out of range 0..{cmdCount - 1}");
+                }
+                else if (branchOpt == 2 && opCnt == 0)
+                {
+                    kind = "BREAK";
+                }
+            }
+            else if (subGrp == 1) // JUMP
+            {
+                if (branchOpt == 1 && opCnt == 1 && imm1)
+                {
+                    kind = "JUMP_TITLE";
+                    Expect(dst <= TitleCount, $"{scope}: JumpTitle({dst}) out of range 0..{TitleCount}");
+                }
+                else if (branchOpt == 0 && opCnt == 1 && imm1)
+                {
+                    kind = "JUMP_OBJECT";
+                }
+                else if (branchOpt == 2 && opCnt == 1 && imm1)
+                {
+                    kind = "CALL_OBJECT";
+                }
+                else if (branchOpt == 3 && opCnt == 1 && imm1)
+                {
+                    kind = "CALL_TITLE";
+                    Expect(dst <= TitleCount, $"{scope}: CallTitle({dst}) out of range 0..{TitleCount}");
+                }
+                else if (branchOpt == 4 && opCnt == 0)
+                {
+                    kind = "RESUME";
+                }
+            }
+            else if (subGrp == 2) // PLAY
+            {
+                if (branchOpt == 0 && opCnt == 1 && imm1)
+                {
+                    kind = "PLAY_PL";
+                    Expect(!isInteractiveGraphics, $"{scope}: PlayPL is not allowed inside an IG button");
+                    playedPlaylists?.Add((int)dst);
+                    Expect(_files.ContainsKey($"BDMV/PLAYLIST/{dst:D5}{ListExt}"), $"{scope}: plays playlist ({dst:D5}) that exists");
+                }
+                else if (branchOpt == 1 && opCnt == 2 && imm1)
+                {
+                    kind = "PLAY_PL_PI";
+                    Expect(!isInteractiveGraphics, $"{scope}: PlayPL_PI is not allowed inside an IG button");
+                    playedPlaylists?.Add((int)dst);
+                    Expect(_files.ContainsKey($"BDMV/PLAYLIST/{dst:D5}{ListExt}"), $"{scope}: plays playlist ({dst:D5}) that exists");
+                }
+                else if (branchOpt == 2 && opCnt == 2 && imm1)
+                {
+                    kind = "PLAY_PL_PM";
+                    Expect(!isInteractiveGraphics, $"{scope}: PlayPL_PM is not allowed inside an IG button");
+                    playedPlaylists?.Add((int)dst);
+                    Expect(_files.ContainsKey($"BDMV/PLAYLIST/{dst:D5}{ListExt}"), $"{scope}: plays playlist ({dst:D5}) that exists");
+                    if (!imm2)
+                    {
+                        Expect(IsValidRegister(src), $"{scope}: PlayPL_PM mark register 0x{src:X8} invalid");
+                    }
+                }
+            }
+        }
+        else if (grp == 1 && subGrp == 0 && opCnt == 2 && cmpOpt is >= 1 and <= 7) // COMPARE
+        {
+            kind = cmpOpt switch
+            {
+                1 => "CMP_BC",
+                2 => "CMP_EQ",
+                3 => "CMP_NE",
+                4 => "CMP_GE",
+                5 => "CMP_GT",
+                6 => "CMP_LE",
+                7 => "CMP_LT",
+                _ => "UNKNOWN",
+            };
+            if (!imm1)
+            {
+                Expect(IsValidRegister(dst), $"{scope}: Compare dst register 0x{dst:X8} invalid");
+            }
+            if (!imm2)
+            {
+                Expect(IsValidRegister(src), $"{scope}: Compare src register 0x{src:X8} invalid");
+            }
+            Expect(cmdIndex + 1 < cmdCount, $"{scope}: Compare command {cmdIndex} cannot be the last command");
+        }
+        else if (grp == 2) // SET
+        {
+            if (subGrp == 0 && opCnt == 2 && setOpt is >= 1 and <= 15) // SET/SET
+            {
+                kind = setOpt == 1 ? "MOVE" : $"SET_{setOpt}";
+                Expect(!imm1, $"{scope}: SET command {cmdIndex} cannot store into an immediate operand");
+                Expect((dst & 0x8000_0000u) == 0 && dst <= 4095, $"{scope}: SET dst GPR {dst} out of range 0..4095");
+                if (!imm2)
+                {
+                    Expect(IsValidRegister(src), $"{scope}: SET src register 0x{src:X8} invalid");
+                }
+            }
+            else if (subGrp == 1) // SET/SETSYSTEM
+            {
+                if (setOpt == 1 && opCnt == 2 && imm1 && imm2)
+                {
+                    kind = "SET_STREAM";
+                }
+                else if (setOpt == 3 && opCnt == 2 && imm1 && imm2)
+                {
+                    kind = "SET_BUTTON_PAGE";
+                    bool hasBtn = (dst & 0x8000_0000u) != 0;
+                    bool hasPage = (src & 0x8000_0000u) != 0;
+                    Expect(hasBtn || hasPage, $"{scope}: SetButtonPage must set button flag, page flag, or both");
+                }
+                else if (setOpt == 4 && opCnt == 1 && imm1)
+                {
+                    kind = "ENABLE_BUTTON";
+                    Expect(isInteractiveGraphics, $"{scope}: EnableButton is only valid inside an IG button");
+                    Expect(dst <= 0xFFFF, $"{scope}: EnableButton({dst}) out of range");
+                }
+                else if (setOpt == 5 && opCnt == 1 && imm1)
+                {
+                    kind = "DISABLE_BUTTON";
+                    Expect(isInteractiveGraphics, $"{scope}: DisableButton is only valid inside an IG button");
+                    Expect(dst <= 0xFFFF, $"{scope}: DisableButton({dst}) out of range");
+                }
+            }
+        }
+
+        Expect(kind != "UNKNOWN", $"{scope}: command {cmdIndex} (0x{b0:X2}{b1:X2}{b2:X2}{b3:X2}) is not a recognised HDMV command");
+        return new ParsedHdmvCommand(opCnt, grp, subGrp, imm1, imm2, branchOpt, cmpOpt, setOpt, dst, src, kind);
+    }
+
+    private static bool IsValidRegister(uint reg) =>
+        (reg & 0x8000_0000u) != 0 ? (reg & 0x7FFF_FFFFu) <= 127 : reg <= 4095;
+
+    private void ValidateIgDisplaySet(string name, ClipScan scan)
+    {
+        var icsSeg = scan.Segments.FirstOrDefault(s => s.Type == 0x18);
+        if (icsSeg == null)
+        {
+            return;
+        }
+        byte[] body = icsSeg.Body;
         Expect(body.Length >= 27, $"{name}: ICS body too short ({body.Length})");
+        Expect(body.Length <= 65_519, $"{name}: ICS body {body.Length} exceeds single-segment PES limit 65,519");
         if (body.Length < 27)
         {
             return;
         }
+
+        int videoW = U16(body, 0);
+        int videoH = U16(body, 2);
+        int frameRateCode = body[4] >> 4;
+        Expect(videoW is 1920 or 1280 && videoH is 1080 or 720, $"{name}: ICS video size {videoW}x{videoH} unexpected");
         Expect(body[8] == 0xC0, $"{name}: ICS sequence descriptor must be first+last (0xC0)");
         int dataLen = (body[9] << 16) | (body[10] << 8) | body[11];
         Expect(12 + dataLen == body.Length, $"{name}: ICS data_len {dataLen} must equal remaining bytes {body.Length - 12}");
@@ -544,6 +761,69 @@ internal sealed class BdmvStructuralValidator
         {
             return;
         }
+
+        // Collect PDS palette IDs and reassemble ODS objects in this display set.
+        var paletteIds = new HashSet<byte>();
+        var odsDims = new Dictionary<ushort, (int Width, int Height)>();
+        var odsBuffers = new Dictionary<ushort, (int ExpectedLen, int Width, int Height, List<byte> Rle, bool Complete)>();
+        int codedBytes = 0;
+        bool sawEnd = false;
+        foreach (var seg in scan.Segments)
+        {
+            codedBytes += 3 + seg.Body.Length;
+            if (seg.Type == 0x14 && seg.Body.Length >= 2)
+            {
+                paletteIds.Add(seg.Body[0]);
+            }
+            else if (seg.Type == 0x15 && seg.Body.Length >= 4)
+            {
+                ushort objId = U16(seg.Body, 0);
+                byte seqFlag = seg.Body[3];
+                bool first = (seqFlag & 0x80) != 0;
+                bool last = (seqFlag & 0x40) != 0;
+                if (first)
+                {
+                    Expect(seg.Body.Length >= 11, $"{name}: ODS {objId} first segment too short");
+                    if (seg.Body.Length >= 11)
+                    {
+                        int declaredLen = (seg.Body[4] << 16) | (seg.Body[5] << 8) | seg.Body[6];
+                        int w = U16(seg.Body, 7);
+                        int h = U16(seg.Body, 9);
+                        var rle = new List<byte>(Math.Max(0, declaredLen - 4));
+                        rle.AddRange(seg.Body.AsSpan(11).ToArray());
+                        odsBuffers[objId] = (declaredLen - 4, w, h, rle, last);
+                    }
+                }
+                else if (odsBuffers.TryGetValue(objId, out var open))
+                {
+                    open.Rle.AddRange(seg.Body.AsSpan(4).ToArray());
+                    odsBuffers[objId] = open with { Complete = last };
+                }
+                else
+                {
+                    Errors.Add($"{name}: ODS {objId} continuation segment without first segment");
+                }
+            }
+            else if (seg.Type == 0x80)
+            {
+                sawEnd = true;
+            }
+        }
+        Expect(sawEnd, $"{name}: IG display set missing End segment (0x80)");
+        Expect(codedBytes <= 1_048_576, $"{name}: IG coded data {codedBytes} exceeds 1 MiB CDB limit");
+
+        long decodedBitmapBytes = 0;
+        foreach (var (objId, entry) in odsBuffers)
+        {
+            Expect(entry.Complete, $"{name}: ODS {objId} never received last-in-sequence flag");
+            Expect(entry.Rle.Count == entry.ExpectedLen, $"{name}: ODS {objId} RLE length {entry.Rle.Count} != declared {entry.ExpectedLen}");
+            Expect(entry.Width > 0 && entry.Height > 0, $"{name}: ODS {objId} dimensions {entry.Width}x{entry.Height} invalid");
+            Expect(ValidatePgsRle(entry.Rle, entry.Width, entry.Height), $"{name}: ODS {objId} RLE stream failed to decode {entry.Width}x{entry.Height}");
+            odsDims[objId] = (entry.Width, entry.Height);
+            decodedBitmapBytes += (long)entry.Width * entry.Height;
+        }
+        Expect(decodedBitmapBytes <= 16_777_216, $"{name}: IG decoded bitmap total {decodedBitmapBytes} exceeds 16 MiB object buffer limit");
+
         int p = 12;
         byte model = body[p++];
         bool streamModel0 = (model & 0x80) == 0;
@@ -554,10 +834,21 @@ internal sealed class BdmvStructuralValidator
         p += 3; // user_timeout_duration
         int numPages = body[p++];
         Expect(numPages >= 1, $"{name}: ICS has {numPages} pages");
+
+        var pages = new List<ParsedIgPage>(numPages);
+        var seenPageIds = new HashSet<byte>();
         for (int pg = 0; pg < numPages; pg++)
         {
-            p += 2 + 8; // page_id, page_version, uo_mask
-            // in_effects & out_effects (when 0 windows and 0 effects, 2 bytes each)
+            if (p + 18 > body.Length)
+            {
+                Errors.Add($"{name}: ICS truncated at page {pg}");
+                return;
+            }
+            byte pageId = body[p++];
+            p++; // page_version
+            p += 8; // uo_mask
+            Expect(seenPageIds.Add(pageId), $"{name}: duplicate IG page_id {pageId}");
+
             for (int ef = 0; ef < 2; ef++)
             {
                 int windows = body[p++];
@@ -574,21 +865,233 @@ internal sealed class BdmvStructuralValidator
                     }
                 }
             }
-            p += 6; // anim_rate, default_selected, default_activated, palette_id
+
+            p++; // animation_frame_rate_code
+            ushort defaultSelected = U16(body, p); p += 2;
+            ushort defaultActivated = U16(body, p); p += 2;
+            byte paletteIdRef = body[p++];
+            Expect(paletteIds.Contains(paletteIdRef), $"{name}: IG page {pageId} references missing palette {paletteIdRef}");
+
             int numBogs = body[p++];
-            Expect(numBogs >= 1, $"{name}: IG page {pg} has {numBogs} BOGs");
+            Expect(numBogs >= 1, $"{name}: IG page {pageId} has {numBogs} BOGs");
+            var bogs = new List<ParsedIgBog>(numBogs);
+            var pageButtonIds = new HashSet<ushort>();
+            var pageEnabledIds = new HashSet<ushort>();
+
             for (int b = 0; b < numBogs; b++)
             {
-                p += 2; // default_valid_button_id_ref
+                if (p + 3 > body.Length)
+                {
+                    Errors.Add($"{name}: ICS truncated at page {pageId} BOG {b}");
+                    return;
+                }
+                ushort defaultValidBtn = U16(body, p); p += 2;
                 int numBtns = body[p++];
+                Expect(numBtns >= 1, $"{name}: IG page {pageId} BOG {b} has 0 buttons");
+                var buttons = new List<ParsedIgButton>(numBtns);
+                var bogButtonIds = new HashSet<ushort>();
+
                 for (int k = 0; k < numBtns; k++)
                 {
-                    int cmds = U16(body, p + 33);
-                    p += 35 + cmds * 12;
+                    if (p + 35 > body.Length)
+                    {
+                        Errors.Add($"{name}: ICS truncated at page {pageId} BOG {b} button {k}");
+                        return;
+                    }
+                    ushort btnId = U16(body, p);
+                    ushort numSelect = U16(body, p + 2);
+                    bool autoAction = (body[p + 4] & 0x80) != 0;
+                    ushort x = U16(body, p + 5);
+                    ushort y = U16(body, p + 7);
+                    ushort upper = U16(body, p + 9);
+                    ushort lower = U16(body, p + 11);
+                    ushort left = U16(body, p + 13);
+                    ushort right = U16(body, p + 15);
+                    ushort normStart = U16(body, p + 17);
+                    ushort normEnd = U16(body, p + 19);
+                    // p + 21: normal_repeat_flag (1), p + 22: selected_sound_id_ref (1)
+                    ushort selStart = U16(body, p + 23);
+                    ushort selEnd = U16(body, p + 25);
+                    // p + 27: selected_repeat_flag (1), p + 28: activated_sound_id_ref (1)
+                    ushort actStart = U16(body, p + 29);
+                    ushort actEnd = U16(body, p + 31);
+                    int cmdCount = U16(body, p + 33);
+                    p += 35;
+
+                    if (p + cmdCount * 12 > body.Length)
+                    {
+                        Errors.Add($"{name}: ICS truncated in button {btnId} commands on page {pageId}");
+                        return;
+                    }
+                    var cmds = new List<ParsedHdmvCommand>(cmdCount);
+                    for (int c = 0; c < cmdCount; c++, p += 12)
+                    {
+                        cmds.Add(ParseAndValidateHdmvCommand(body, p, c, cmdCount, isInteractiveGraphics: true, $"{name} page {pageId} btn {btnId}", playedPlaylists: null));
+                    }
+
+                    Expect(pageButtonIds.Add(btnId), $"{name}: IG page {pageId} duplicate button_id {btnId}");
+                    bogButtonIds.Add(btnId);
+
+                    CheckButtonObjectRange(name, pageId, btnId, "normal", x, y, normStart, normEnd, videoW, videoH, odsDims);
+                    CheckButtonObjectRange(name, pageId, btnId, "selected", x, y, selStart, selEnd, videoW, videoH, odsDims);
+                    CheckButtonObjectRange(name, pageId, btnId, "activated", x, y, actStart, actEnd, videoW, videoH, odsDims);
+
+                    buttons.Add(new ParsedIgButton(
+                        btnId, numSelect, autoAction, x, y,
+                        upper, lower, left, right,
+                        normStart, normEnd, selStart, selEnd, actStart, actEnd,
+                        cmds));
+                }
+
+                if (defaultValidBtn != 0xFFFF)
+                {
+                    Expect(bogButtonIds.Contains(defaultValidBtn), $"{name}: IG page {pageId} BOG {b} default_valid_button_id_ref {defaultValidBtn} not in BOG");
+                    pageEnabledIds.Add(defaultValidBtn);
+                }
+                bogs.Add(new ParsedIgBog(defaultValidBtn, buttons));
+            }
+
+            Expect(pageEnabledIds.Contains(defaultSelected), $"{name}: IG page {pageId} default_selected_button_id_ref {defaultSelected} is not an enabled button");
+            foreach (var bog in bogs)
+            {
+                foreach (var btn in bog.Buttons)
+                {
+                    Expect(pageEnabledIds.Contains(btn.UpperId), $"{name}: IG page {pageId} btn {btn.Id} upper link {btn.UpperId} does not target an enabled button");
+                    Expect(pageEnabledIds.Contains(btn.LowerId), $"{name}: IG page {pageId} btn {btn.Id} lower link {btn.LowerId} does not target an enabled button");
+                    Expect(pageEnabledIds.Contains(btn.LeftId), $"{name}: IG page {pageId} btn {btn.Id} left link {btn.LeftId} does not target an enabled button");
+                    Expect(pageEnabledIds.Contains(btn.RightId), $"{name}: IG page {pageId} btn {btn.Id} right link {btn.RightId} does not target an enabled button");
+                }
+            }
+
+            pages.Add(new ParsedIgPage(pageId, defaultSelected, defaultActivated, paletteIdRef, bogs));
+        }
+
+        Expect(p == body.Length, $"{name}: ICS parsed end {p} matches body length {body.Length}");
+
+        // Cross-page navigation and playlist mark validation.
+        var pageLookup = pages.ToDictionary(pg => pg.PageId);
+        int title1Marks = PlaylistMarkCounts.GetValueOrDefault("00001");
+        foreach (var page in pages)
+        {
+            var currentPageButtons = page.Bogs.SelectMany(b => b.Buttons).Select(b => b.Id).ToHashSet();
+            foreach (var bog in page.Bogs)
+            {
+                foreach (var btn in bog.Buttons)
+                {
+                    uint? lastGpr0Move = null;
+                    foreach (var cmd in btn.Commands)
+                    {
+                        if (cmd.Kind == "SET_BUTTON_PAGE")
+                        {
+                            bool hasBtn = (cmd.Dst & 0x8000_0000u) != 0;
+                            bool hasPage = (cmd.Src & 0x8000_0000u) != 0;
+                            byte targetPageId = hasPage ? (byte)(cmd.Src & 0xFFu) : page.PageId;
+                            Expect(pageLookup.TryGetValue(targetPageId, out var targetPage), $"{name}: IG page {page.PageId} btn {btn.Id} SetButtonPage targets missing page {targetPageId}");
+                            if (hasBtn && targetPage != null)
+                            {
+                                ushort targetBtnId = (ushort)(cmd.Dst & 0xFFFFu);
+                                bool exists = targetPage.Bogs.Any(tb => tb.Buttons.Any(b => b.Id == targetBtnId));
+                                Expect(exists, $"{name}: IG page {page.PageId} btn {btn.Id} SetButtonPage targets missing button {targetBtnId} on page {targetPageId}");
+                            }
+                        }
+                        else if (cmd.Kind is "ENABLE_BUTTON" or "DISABLE_BUTTON")
+                        {
+                            Expect(currentPageButtons.Contains((ushort)cmd.Dst), $"{name}: IG page {page.PageId} btn {btn.Id} {cmd.Kind}({cmd.Dst}) targets missing button");
+                        }
+                        else if (cmd.Kind == "MOVE" && cmd.Dst == 0 && cmd.Imm2)
+                        {
+                            lastGpr0Move = cmd.Src;
+                        }
+                        else if (cmd.Kind == "JUMP_TITLE" && cmd.Dst == 1 && lastGpr0Move is uint markIdx && title1Marks > 0)
+                        {
+                            Expect(markIdx < title1Marks, $"{name}: IG page {page.PageId} btn {btn.Id} selects mark {markIdx}, but playlist 00001 only has {title1Marks} mark(s)");
+                        }
+                    }
                 }
             }
         }
-        Expect(p == body.Length, $"{name}: ICS parsed end {p} matches body length {body.Length}");
+
+        IgCompositions[name] = new ParsedIgComposition(
+            videoW, videoH, frameRateCode, pages,
+            body.Length, codedBytes, decodedBitmapBytes, odsDims.Count);
+    }
+
+    private void CheckButtonObjectRange(
+        string clipName,
+        byte pageId,
+        ushort btnId,
+        string stateName,
+        ushort x,
+        ushort y,
+        ushort startObj,
+        ushort endObj,
+        int videoW,
+        int videoH,
+        Dictionary<ushort, (int Width, int Height)> odsDims)
+    {
+        if (startObj == 0xFFFF && endObj == 0xFFFF)
+        {
+            return;
+        }
+        Expect(startObj <= endObj, $"{clipName}: IG page {pageId} btn {btnId} {stateName} object range {startObj}..{endObj} invalid");
+        for (int id = startObj; id <= endObj; id++)
+        {
+            if (odsDims.TryGetValue((ushort)id, out var dims))
+            {
+                Expect(x + dims.Width <= videoW && y + dims.Height <= videoH,
+                    $"{clipName}: IG page {pageId} btn {btnId} {stateName} obj {id} ({x},{y} {dims.Width}x{dims.Height}) exceeds {videoW}x{videoH}");
+            }
+            else
+            {
+                Errors.Add($"{clipName}: IG page {pageId} btn {btnId} {stateName} references missing ODS object {id}");
+            }
+        }
+    }
+
+    private static bool ValidatePgsRle(List<byte> data, int width, int height)
+    {
+        int i = 0, x = 0, y = 0;
+        while (i < data.Count && y < height)
+        {
+            byte b = data[i++];
+            if (b != 0)
+            {
+                x++;
+                if (x > width) return false;
+                continue;
+            }
+            if (i >= data.Count) return false;
+            byte f = data[i++];
+            if (f == 0)
+            {
+                if (x != width) return false;
+                x = 0;
+                y++;
+                continue;
+            }
+            int run;
+            switch (f >> 6)
+            {
+                case 0: run = f & 0x3F; break;
+                case 1:
+                    if (i >= data.Count) return false;
+                    run = ((f & 0x3F) << 8) | data[i++];
+                    break;
+                case 2:
+                    if (i >= data.Count) return false;
+                    run = f & 0x3F;
+                    i++;
+                    break;
+                default:
+                    if (i + 1 >= data.Count) return false;
+                    run = ((f & 0x3F) << 8) | data[i++];
+                    i++;
+                    break;
+            }
+            x += run;
+            if (x > width) return false;
+        }
+        return y == height && i == data.Count;
     }
 
     private static long Timestamp(byte[] b, int at) =>
@@ -692,6 +1195,7 @@ internal sealed class BdmvStructuralValidator
         int m = (int)markAt;
         Expect(m + 4 + U32(mpls, m) == mpls.Length, $"{label}: PlayListMark length reaches the end of the file");
         int marks = U16(mpls, m + 4);
+        PlaylistMarkCounts[Path.GetFileNameWithoutExtension(mplsPath)] = marks;
         Expect(marks >= 1, $"{label}: at least one mark");
         long previous = -1;
         for (int k = 0; k < marks; k++)

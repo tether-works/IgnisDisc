@@ -61,6 +61,31 @@ public sealed record BdmvStreamFacts(
     uint RecordingRateBytesPerSecond,
     IReadOnlyList<BdmvEntryPoint> EntryPoints);
 
+/// <summary>Comparison operations supported by the HDMV <c>COMPARE</c> instruction group.</summary>
+public enum HdmvCompareOp : byte
+{
+    /// <summary>Bitwise AND non-zero (<c>BC</c>, code 0x01).</summary>
+    BitwiseCompare = 0x01,
+
+    /// <summary>Equal (<c>EQ</c>, code 0x02).</summary>
+    Equal = 0x02,
+
+    /// <summary>Not equal (<c>NE</c>, code 0x03).</summary>
+    NotEqual = 0x03,
+
+    /// <summary>Greater than or equal (<c>GE</c>, code 0x04).</summary>
+    GreaterThanOrEqual = 0x04,
+
+    /// <summary>Greater than (<c>GT</c>, code 0x05).</summary>
+    GreaterThan = 0x05,
+
+    /// <summary>Less than or equal (<c>LE</c>, code 0x06).</summary>
+    LessThanOrEqual = 0x06,
+
+    /// <summary>Less than (<c>LT</c>, code 0x07).</summary>
+    LessThan = 0x07,
+}
+
 /// <summary>
 /// Writes the binary navigation files of a BDMV tree: <c>index.bdmv</c>, <c>MovieObject.bdmv</c>, the playlist
 /// (<c>.mpls</c>), the clip information (<c>.clpi</c>) and <c>CERTIFICATE/id.bdmv</c>. Field order and sizes follow the
@@ -304,6 +329,129 @@ public static class BdmvBinaryWriters
         return command;
     }
 
+    /// <summary>
+    /// The 12-byte HDMV <c>Move(GPR[dst], imm)</c> command (SET / SET 0x01): stores an immediate 32-bit value in a
+    /// general-purpose register (<c>0..4095</c>).
+    /// </summary>
+    public static byte[] MoveCommand(int gprDestination, uint immediateValue)
+    {
+        if (gprDestination is < 0 or > 4095)
+        {
+            throw new ArgumentOutOfRangeException(nameof(gprDestination), gprDestination, "GPR index must be between 0 and 4095.");
+        }
+        var command = new byte[12];
+        command[0] = (2 << 5) | (2 << 3) | 0;    // 2 operands, SET (2), SET_SET (0)
+        command[1] = 0x40;                        // imm_op1=0 (register), imm_op2=1 (immediate)
+        command[2] = 0x00;
+        command[3] = 0x01;                        // INSN_MOVE
+        BinaryPrimitives.WriteUInt32BigEndian(command.AsSpan(4), (uint)gprDestination);
+        BinaryPrimitives.WriteUInt32BigEndian(command.AsSpan(8), immediateValue);
+        return command;
+    }
+
+    /// <summary>
+    /// The 12-byte HDMV <c>Compare(op, GPR[reg], imm)</c> command (COMPARE group): executes the following command when
+    /// the comparison holds and skips it otherwise.
+    /// </summary>
+    public static byte[] CompareCommand(HdmvCompareOp op, int gprRegister, uint immediateValue)
+    {
+        if ((byte)op is < 0x01 or > 0x07)
+        {
+            throw new ArgumentOutOfRangeException(nameof(op));
+        }
+        if (gprRegister is < 0 or > 4095)
+        {
+            throw new ArgumentOutOfRangeException(nameof(gprRegister), gprRegister, "GPR index must be between 0 and 4095.");
+        }
+        var command = new byte[12];
+        command[0] = (2 << 5) | (1 << 3) | 0;    // 2 operands, COMPARE (1), sub_grp=0
+        command[1] = 0x40;                        // imm_op1=0 (register), imm_op2=1 (immediate)
+        command[2] = (byte)op;                    // cmp_opt
+        command[3] = 0x00;
+        BinaryPrimitives.WriteUInt32BigEndian(command.AsSpan(4), (uint)gprRegister);
+        BinaryPrimitives.WriteUInt32BigEndian(command.AsSpan(8), immediateValue);
+        return command;
+    }
+
+    /// <summary>
+    /// The 12-byte HDMV <c>PlayPL_PM(playlist, mark)</c> command (BRANCH / PLAY 0x02): starts playback of
+    /// <paramref name="playlistNumber"/> at the <c>PlayListMark</c> index stored in <c>GPR[markOperand]</c> (default)
+    /// or given as an immediate when <paramref name="markIsImmediate"/> is true.
+    /// </summary>
+    public static byte[] PlayPlaylistMarkCommand(int playlistNumber, int markOperand, bool markIsImmediate = false)
+    {
+        if (playlistNumber < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(playlistNumber));
+        }
+        if (!markIsImmediate && markOperand is < 0 or > 4095)
+        {
+            throw new ArgumentOutOfRangeException(nameof(markOperand), markOperand, "GPR index must be between 0 and 4095.");
+        }
+        if (markIsImmediate && markOperand < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(markOperand));
+        }
+        var command = new byte[12];
+        command[0] = (2 << 5) | (0 << 3) | 2;    // 2 operands, BRANCH (0), PLAY (2)
+        command[1] = (byte)(0x80 | (markIsImmediate ? 0x40 : 0x00) | 0x02); // imm_op1=1, imm_op2, PLAY_PL_PM (2)
+        BinaryPrimitives.WriteUInt32BigEndian(command.AsSpan(4), (uint)playlistNumber);
+        BinaryPrimitives.WriteUInt32BigEndian(command.AsSpan(8), (uint)markOperand);
+        return command;
+    }
+
+    /// <summary>
+    /// The 12-byte HDMV <c>SetButtonPage(buttonId, pageId)</c> command (SET / SETSYSTEM 0x03): changes the active IG
+    /// menu page and/or selected button. Inside an IG button command sequence, executing this instruction ends the list.
+    /// </summary>
+    public static byte[] SetButtonPageCommand(int? buttonId, int? pageId, bool skipEffects = false)
+    {
+        if (buttonId is null && pageId is null)
+        {
+            throw new ArgumentException("SetButtonPage requires a button ID, a page ID, or both.");
+        }
+        if (buttonId is < 0 or > 0xFFFF)
+        {
+            throw new ArgumentOutOfRangeException(nameof(buttonId));
+        }
+        if (pageId is < 0 or > 0xFF)
+        {
+            throw new ArgumentOutOfRangeException(nameof(pageId));
+        }
+
+        var command = new byte[12];
+        command[0] = (2 << 5) | (2 << 3) | 1;    // 2 operands, SET (2), SETSYSTEM (1)
+        command[1] = 0xC0;                        // imm_op1=1, imm_op2=1
+        command[2] = 0x00;
+        command[3] = 0x03;                        // INSN_SET_BUTTON_PAGE
+        uint dst = buttonId is int b ? (0x8000_0000u | ((uint)b & 0xFFFFu)) : 0u;
+        uint src = pageId is int p ? (0x8000_0000u | (skipEffects ? 0x4000_0000u : 0u) | ((uint)p & 0xFFu)) : 0u;
+        BinaryPrimitives.WriteUInt32BigEndian(command.AsSpan(4), dst);
+        BinaryPrimitives.WriteUInt32BigEndian(command.AsSpan(8), src);
+        return command;
+    }
+
+    /// <summary>The 12-byte HDMV <c>EnableButton(buttonId)</c> command (SET / SETSYSTEM 0x04).</summary>
+    public static byte[] EnableButtonCommand(int buttonId) => ButtonStateCommand(buttonId, setOpt: 0x04);
+
+    /// <summary>The 12-byte HDMV <c>DisableButton(buttonId)</c> command (SET / SETSYSTEM 0x05).</summary>
+    public static byte[] DisableButtonCommand(int buttonId) => ButtonStateCommand(buttonId, setOpt: 0x05);
+
+    private static byte[] ButtonStateCommand(int buttonId, byte setOpt)
+    {
+        if (buttonId is < 0 or > 0xFFFF)
+        {
+            throw new ArgumentOutOfRangeException(nameof(buttonId));
+        }
+        var command = new byte[12];
+        command[0] = (1 << 5) | (2 << 3) | 1;    // 1 operand, SET (2), SETSYSTEM (1)
+        command[1] = 0x80;                        // imm_op1=1
+        command[2] = 0x00;
+        command[3] = setOpt;
+        BinaryPrimitives.WriteUInt32BigEndian(command.AsSpan(4), (uint)buttonId);
+        return command;
+    }
+
     // ----- CERTIFICATE/id.bdmv --------------------------------------------------------------------------------
 
     /// <summary>
@@ -397,6 +545,39 @@ public static class BdmvBinaryWriters
 
         // PlayListMark(): one entry mark at the start, then source chapters or fixed interval.
         w.PatchU32(listAt + 4, (uint)w.Position);
+        var marks = BuildPlaylistMarks45k(inTime45k, outTime45k, chapterIntervalSeconds, customMarks45k);
+        int markLengthAt = w.Position;
+        w.U32(0);
+        w.U16((ushort)marks.Count);
+        foreach (long t in marks)
+        {
+            w.U8(0);
+            w.U8(1);                 // mark type 1: entry mark (a chapter)
+            w.U16(0);                // play item 0
+            w.U32((uint)t);
+            w.U16(0xFFFF);           // not tied to one elementary stream
+            w.U32(0);
+        }
+        w.PatchU32(markLengthAt, (uint)(w.Position - markLengthAt - 4));
+        return w.ToArray();
+    }
+
+    /// <summary>
+    /// Computes the ordered 45 kHz <c>PlayListMark</c> entry timestamps written into a playlist: always mark 0 at
+    /// <paramref name="inTime45k"/>, followed by filtered <paramref name="customMarks45k"/> or fixed
+    /// <paramref name="chapterIntervalSeconds"/> marks inside the play item.
+    /// </summary>
+    public static IReadOnlyList<long> BuildPlaylistMarks45k(
+        long inTime45k,
+        long outTime45k,
+        int chapterIntervalSeconds,
+        IReadOnlyList<long>? customMarks45k = null)
+    {
+        if (outTime45k <= inTime45k)
+        {
+            throw new ArgumentException("The play item must end after it starts.", nameof(outTime45k));
+        }
+
         var marks = new List<long> { inTime45k };
         if (customMarks45k is { Count: > 0 })
         {
@@ -417,20 +598,7 @@ public static class BdmvBinaryWriters
                 marks.Add(t);
             }
         }
-        int markLengthAt = w.Position;
-        w.U32(0);
-        w.U16((ushort)marks.Count);
-        foreach (long t in marks)
-        {
-            w.U8(0);
-            w.U8(1);                 // mark type 1: entry mark (a chapter)
-            w.U16(0);                // play item 0
-            w.U32((uint)t);
-            w.U16(0xFFFF);           // not tied to one elementary stream
-            w.U32(0);
-        }
-        w.PatchU32(markLengthAt, (uint)(w.Position - markLengthAt - 4));
-        return w.ToArray();
+        return marks;
     }
 
     private static void WriteStreamNumberTable(BeWriter w, BdmvClipStreams s)
