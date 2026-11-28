@@ -12,13 +12,13 @@ public static partial class CliCommandRunner
     /// <summary>Tests replace FFmpeg with a fake runner for the current async flow.</summary>
     internal static readonly AsyncLocal<IExternalToolRunner?> BdmvToolRunnerOverride = new();
 
-    private static readonly string[] BdmvFlags = ["overwrite", "generate-subtitles", "fit-to-disc", "menu"];
+    private static readonly string[] BdmvFlags = ["overwrite", "generate-subtitles", "fit-to-disc"];
 
     private static readonly string[] BdmvOptions =
     [
         "input", "output", "target", "label", "video-format", "frame-rate", "audio", "audio-channels", "audio-language",
         "video-bitrate", "max-video-bitrate", "chapters", "subtitle-track", "subtitle-language", "ffmpeg",
-        "menu-title", "menu-subtitle", "menu-background"
+        "menu", "menu-title", "menu-subtitle", "menu-background"
     ];
 
     private static BdmvAuthoringOptions BuildBdmvOptions(CommandLineArgs cmd)
@@ -125,10 +125,6 @@ public static partial class CliCommandRunner
         {
             options.FitToDisc = true;
         }
-        if (cmd.HasFlag("menu"))
-        {
-            options.CreateMenu = true;
-        }
         if (cmd.GetOption("menu-title") is { } menuTitle)
         {
             options.MenuTitle = menuTitle;
@@ -143,6 +139,15 @@ public static partial class CliCommandRunner
         {
             options.MenuBackgroundImagePath = Path.GetFullPath(menuBackground);
             options.CreateMenu = true;
+        }
+        if (cmd.GetOption("menu") is { } menuOpt)
+        {
+            options.CreateMenu = menuOpt.Trim().ToLowerInvariant() switch
+            {
+                "on" or "true" or "1" or "yes" => true,
+                "off" or "false" or "0" or "no" => false,
+                _ => throw new CommandLineException($"Invalid --menu '{menuOpt}'. Use on or off.")
+            };
         }
 
         foreach (string raw in cmd.GetOptions("subtitle-track"))

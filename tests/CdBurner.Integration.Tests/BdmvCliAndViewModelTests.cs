@@ -171,6 +171,30 @@ public sealed class BdmvCliAndViewModelTests : IDisposable
     }
 
     [Fact]
+    public async Task AuthorBdmv_MenuFitAndSourceChapters_WritesMenuAndMovieClips()
+    {
+        CliCommandRunner.BdmvToolRunnerOverride.Value = new FakeFfmpeg();
+        string bgPng = Path.Combine(_dir, "bg.png");
+        // Valid 1x1 PNG pixel so BdmvIgMenuEncoder loads and scales a custom backdrop without needing OS font/bitmap tools in test setup.
+        File.WriteAllBytes(bgPng, Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC"));
+        string outDir = Path.Combine(_dir, "bd_menu");
+
+        var (exit, stdout, stderr) = await RunCliAsync(
+            "author-bdmv", "--input", Movie(), "--output", outDir, "--ffmpeg", FakeExe(),
+            "--menu", "on", "--menu-title", "TEST FILM", "--menu-subtitle", "EXTENDED",
+            "--menu-background", bgPng, "--fit-to-disc", "--chapters", "source", "--json");
+
+        Assert.True(exit == 0, stderr + stdout);
+        using var json = JsonDocument.Parse(stdout);
+        Assert.True(json.RootElement.GetProperty("success").GetBoolean());
+        var tree = ReadTree(outDir);
+        Assert.Contains("BDMV/STREAM/00000.m2ts", tree.Keys);
+        Assert.Contains("BDMV/STREAM/00001.m2ts", tree.Keys);
+        var validation = BdmvStructuralValidator.Validate(tree, avchd: false);
+        Assert.True(validation.Errors.Count == 0, string.Join(Environment.NewLine, validation.Errors));
+    }
+
+    [Fact]
     public async Task AuthorBdmv_HelpListsTheCommandAndStatesTheLimit()
     {
         var (exit, stdout, _) = await RunCliAsync("author-bdmv", "--help");

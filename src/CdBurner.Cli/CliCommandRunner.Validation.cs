@@ -24,7 +24,7 @@ public static partial class CliCommandRunner
         "disc-presets-file", "discs", "drive", "drives", "drive-model", "ecc", "entry", "ffmpeg", "files", "fill-picture", "fit",
         "fixed-time", "format", "from", "health-json", "image", "images", "inner-radius-mm", "input", "iso",
         "json-output", "key", "label", "language", "layer-break", "library", "log-dir",
-        "loudness", "media", "media-id", "medium-sectors", "menu", "menu-autoplay", "menu-title", "mode", "mp3-bitrate",
+        "loudness", "media", "media-id", "medium-sectors", "menu", "menu-autoplay", "menu-background", "menu-subtitle", "menu-title", "mode", "mp3-bitrate",
         "mp3-quality", "naming", "offset-cache", "offset-store", "offset-x-mm", "offset-y-mm", "opus-bitrate", "order", "out",
         "outer-radius-mm", "output", "pages-radius", "par2", "parity-discs", "path", "picture", "pitch-cubic",
         "pitch-linear", "pitch-quadratic", "points", "post-action", "pregap", "pregap-art",
