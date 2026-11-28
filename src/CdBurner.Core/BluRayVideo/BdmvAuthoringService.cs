@@ -96,6 +96,10 @@ public sealed class BdmvAuthoringService
         {
             return "The volume label must be 1 to 32 characters.";
         }
+        if (!string.IsNullOrWhiteSpace(options.MenuBackgroundImagePath) && !File.Exists(options.MenuBackgroundImagePath))
+        {
+            return $"Menu background image not found: {options.MenuBackgroundImagePath}";
+        }
         return null;
     }
 
@@ -166,19 +170,55 @@ public sealed class BdmvAuthoringService
 
             var generated = new List<string>();
             var clips = new List<BdmvClipSummary>();
+            var probes = new List<BdmvSourceInfo>(inputPaths.Count);
+            foreach (string input in inputPaths)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                probes.Add(await BdmvSourceProbe.ProbeAsync(ToolRunner, ffmpeg, input, tempDir, cancellationToken).ConfigureAwait(false));
+            }
+
+            BdmvAuthoringOptions effectiveOptions = options;
+            if (options.FitToDisc)
+            {
+                var totalDuration = TimeSpan.Zero;
+                foreach (var p in probes)
+                {
+                    if (p.Duration is { } d)
+                    {
+                        totalDuration += d;
+                    }
+                }
+                if (totalDuration > TimeSpan.Zero)
+                {
+                    var plan = BdmvDiscFit.Plan(totalDuration, options);
+                    effectiveOptions = CloneWithBitrates(options, plan.VideoBitrateKbps, plan.MaxVideoBitrateKbps);
+                    notes.Add($"Fit-to-disc ({totalDuration:hh\\:mm\\:ss}): planned {plan.VideoBitrateKbps:N0} kbps avg / {plan.MaxVideoBitrateKbps:N0} kbps max video bitrate (~{plan.EstimatedTotalBytes / 1_000_000_000.0:F2} GB estimated).");
+                }
+            }
+
+            int movieBaseIndex = effectiveOptions.CreateMenu ? 1 : 0;
             for (int i = 0; i < inputPaths.Count; i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                double baseline = 2 + 94.0 * i / inputPaths.Count;
-                double share = 94.0 / inputPaths.Count;
+                double baseline = 2 + 90.0 * i / inputPaths.Count;
+                double share = 90.0 / inputPaths.Count;
                 var summary = await AuthorClipAsync(
-                    ffmpeg, inputPaths[i], i, bdmv, tempDir, options, notes, generated,
+                    ffmpeg, inputPaths[i], movieBaseIndex + i, probes[i], bdmv, tempDir, effectiveOptions, notes, generated,
                     pct => progress?.Report((baseline + share * pct, $"Title {i + 1} of {inputPaths.Count}")),
                     cancellationToken).ConfigureAwait(false);
                 clips.Add(summary);
             }
 
-            WriteNavigationFiles(outputRoot, bdmv, options, inputPaths, generated);
+            if (effectiveOptions.CreateMenu)
+            {
+                progress?.Report((93, "Authoring Blu-ray Top Menu..."));
+                bool hasSubtitles = clips.Any(c => c.Subtitles > 0);
+                var menuSummary = await AuthorMenuClipAsync(
+                    ffmpeg, bdmv, tempDir, effectiveOptions, hasSubtitles, notes, generated, cancellationToken).ConfigureAwait(false);
+                clips.Insert(0, menuSummary);
+            }
+
+            WriteNavigationFiles(outputRoot, bdmv, effectiveOptions, inputPaths, generated);
 
             long total = generated.Sum(f => new FileInfo(Path.Combine(outputRoot, f.Replace('/', Path.DirectorySeparatorChar))).Length);
             long capacity = CapacityFor(options);
@@ -246,10 +286,116 @@ public sealed class BdmvAuthoringService
         return null;
     }
 
+    private static BdmvAuthoringOptions CloneWithBitrates(BdmvAuthoringOptions source, int videoBitrateKbps, int maxVideoBitrateKbps)
+    {
+        var copy = new BdmvAuthoringOptions
+        {
+            Target = source.Target,
+            VolumeLabel = source.VolumeLabel,
+            VideoFormat = source.VideoFormat,
+            FrameRate = source.FrameRate,
+            AudioCodec = source.AudioCodec,
+            AudioChannels = source.AudioChannels,
+            AudioLanguage = source.AudioLanguage,
+            VideoBitrateKbps = videoBitrateKbps,
+            MaxVideoBitrateKbps = maxVideoBitrateKbps,
+            ChapterIntervalSeconds = source.ChapterIntervalSeconds,
+            UseSourceChapters = source.UseSourceChapters,
+            FitToDisc = source.FitToDisc,
+            CreateMenu = source.CreateMenu,
+            MenuTitle = source.MenuTitle,
+            MenuSubtitle = source.MenuSubtitle,
+            MenuBackgroundImagePath = source.MenuBackgroundImagePath,
+            CustomFfmpegPath = source.CustomFfmpegPath,
+            CapacityBytes = source.CapacityBytes,
+            FixedTimestampUtc = source.FixedTimestampUtc,
+        };
+        foreach (var sub in source.Subtitles)
+        {
+            copy.Subtitles.Add(sub);
+        }
+        return copy;
+    }
+
+    private async Task<BdmvClipSummary> AuthorMenuClipAsync(
+        string ffmpeg,
+        string bdmv,
+        string tempDir,
+        BdmvAuthoringOptions options,
+        bool hasSubtitles,
+        List<string> notes,
+        List<string> generated,
+        CancellationToken cancellationToken)
+    {
+        string clipName = BdmvBinaryWriters.ClipName(0);
+        string pngPath = Path.Combine(tempDir, "menu_backdrop.png");
+        string tsPath = Path.Combine(tempDir, clipName + ".ts");
+
+        string menuTitle = string.IsNullOrWhiteSpace(options.MenuTitle) ? options.VolumeLabel : options.MenuTitle;
+        BdmvIgMenuEncoder.RenderBackdropPng(pngPath, menuTitle, options.MenuSubtitle, options.MenuBackgroundImagePath);
+
+        var args = FfmpegBdmvTranscodeBuilder.BuildMenuClip(pngPath, tsPath, options);
+        var tail = new Queue<string>();
+        int exit = await ToolRunner.RunAsync(ffmpeg, args, tempDir, line =>
+        {
+            tail.Enqueue(line);
+            while (tail.Count > 12)
+            {
+                tail.Dequeue();
+            }
+        }, cancellationToken).ConfigureAwait(false);
+        if (exit != 0 || !File.Exists(tsPath))
+        {
+            throw new InvalidDataException($"FFmpeg could not encode the Top Menu clip (exit code {exit}): {string.Join(" | ", tail)}");
+        }
+
+        long pictureStart;
+        using (var probe = new FileStream(tsPath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.SequentialScan))
+        {
+            pictureStart = BdavTsMuxer.FindFirstVideoPts(probe, BdmvClipStreams.PrimaryVideoPid)
+                ?? throw new InvalidDataException("The Top Menu stream has no video picture with a time stamp.");
+        }
+
+        long igPts = pictureStart;
+        long igDts = Math.Max(0, pictureStart - 9_000);
+        var igSets = BdmvIgMenuEncoder.BuildTopMenuDisplaySets(options.VideoFormat, options.FrameRate, hasSubtitles, igPts, igDts);
+
+        var streams = new BdmvClipStreams(
+            BdmvClipStreams.PrimaryVideoPid,
+            BdmvClipStreams.PrimaryAudioPid,
+            BdmvBinaryWriters.AudioFormatCodeForChannels(options.AudioCodec == BdmvAudioCodec.Lpcm ? 2 : options.AudioChannels),
+            options.AudioCodec,
+            options.AudioLanguage,
+            Array.Empty<(ushort, string)>(),
+            BdmvClipStreams.ProgramMapPid,
+            options.VideoFormat,
+            options.FrameRate,
+            BdmvClipStreams.PrimaryInteractiveGraphicsPid,
+            options.AudioLanguage);
+
+        string streamRel = $"BDMV/STREAM/{clipName}{StreamExtension(options.Target)}";
+        string streamPath = Path.Combine(bdmv, "STREAM", clipName + StreamExtension(options.Target));
+        BdmvStreamFacts facts;
+        using (var tsIn = new FileStream(tsPath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.SequentialScan))
+        using (var m2ts = new FileStream(streamPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 16))
+        {
+            facts = BdavTsMuxer.Mux(tsIn, m2ts, streams, Array.Empty<IReadOnlyList<PgsDisplaySet>>(), options.FrameRate, igSets);
+        }
+        generated.Add(streamRel);
+
+        byte[] clpi = BdmvBinaryWriters.WriteClipInfo(options.Target, streams, facts);
+        byte[] mpls = BdmvBinaryWriters.WritePlaylist(options.Target, clipName, facts.StartPts45k, facts.EndPts45k, streams, chapterIntervalSeconds: 0, stillMode: 2);
+        WriteBoth(bdmv, "CLIPINF", clipName + ClipInfoExtension(options.Target), clpi, generated);
+        WriteBoth(bdmv, "PLAYLIST", clipName + PlaylistExtension(options.Target), mpls, generated);
+        notes.Add($"Top Menu clip {clipName}: {(hasSubtitles ? "Play Film + Play with Subtitles" : "Play Film")} buttons, {facts.SourcePackets:N0} source packets.");
+        return new BdmvClipSummary(clipName, facts.SourcePackets, facts.StartPts45k, facts.EndPts45k, facts.EntryPoints.Count, 0);
+    }
+
     private async Task<BdmvClipSummary> AuthorClipAsync(
         string ffmpeg,
         string input,
         int index,
+        BdmvSourceInfo sourceInfo,
         string bdmv,
         string tempDir,
         BdmvAuthoringOptions options,
@@ -263,7 +409,7 @@ public sealed class BdmvAuthoringService
         var (width, height) = BdmvBinaryWriters.VideoSize(options.VideoFormat);
 
         // An HDR movie (BT.2020, PQ or HLG) is tone-mapped to standard range; passed through it would look washed out.
-        var color = await HdrToneMapping.ProbeAsync(ToolRunner, ffmpeg, input, tempDir, cancellationToken).ConfigureAwait(false);
+        var color = sourceInfo.Color;
         string? toneMap = HdrToneMapping.ToneMapFilter(color);
         if (toneMap != null)
         {
@@ -325,12 +471,25 @@ public sealed class BdmvAuthoringService
                 throw new InvalidDataException($"Subtitle file not found: {srt}");
             }
 
-            var cues = SrtCueList.Clean(SrtCueList.Parse(await File.ReadAllTextAsync(srt, cancellationToken).ConfigureAwait(false)));
-            var sets = PgsSubtitleEncoder.Encode(cues, width, height, options.FrameRate, pictureStart);
-            if (sets.Count == 0)
+            IReadOnlyList<PgsDisplaySet> sets;
+            if (string.Equals(Path.GetExtension(srt), ".sup", StringComparison.OrdinalIgnoreCase))
             {
-                notes.Add($"'{Path.GetFileName(srt)}' has no usable subtitle text; the track was left out.");
-                continue;
+                sets = PgsSupReader.ReadFile(srt, pictureStart);
+                if (sets.Count == 0)
+                {
+                    notes.Add($"'{Path.GetFileName(srt)}' has no subtitle display sets; the track was left out.");
+                    continue;
+                }
+            }
+            else
+            {
+                var cues = SrtCueList.Clean(SrtCueList.Parse(await File.ReadAllTextAsync(srt, cancellationToken).ConfigureAwait(false)));
+                sets = PgsSubtitleEncoder.Encode(cues, width, height, options.FrameRate, pictureStart);
+                if (sets.Count == 0)
+                {
+                    notes.Add($"'{Path.GetFileName(srt)}' has no usable subtitle text; the track was left out.");
+                    continue;
+                }
             }
             tracks.Add(sets);
             subtitleStreams.Add(((ushort)(BdmvClipStreams.FirstGraphicsPid + subtitleStreams.Count), spec.Language));
@@ -358,8 +517,16 @@ public sealed class BdmvAuthoringService
         generated.Add(streamRel);
         clipProgress(0.9);
 
+        IReadOnlyList<long>? chapterMarks = null;
+        if (options.UseSourceChapters && sourceInfo.Chapters.Count > 0)
+        {
+            chapterMarks = sourceInfo.Chapters
+                .Select(ch => facts.StartPts45k + (long)Math.Round(ch.Start.TotalSeconds * BdmvBinaryWriters.Clock45k))
+                .ToList();
+        }
+
         byte[] clpi = BdmvBinaryWriters.WriteClipInfo(options.Target, streams, facts);
-        byte[] mpls = BdmvBinaryWriters.WritePlaylist(options.Target, clipName, facts.StartPts45k, facts.EndPts45k, streams, options.ChapterIntervalSeconds);
+        byte[] mpls = BdmvBinaryWriters.WritePlaylist(options.Target, clipName, facts.StartPts45k, facts.EndPts45k, streams, options.ChapterIntervalSeconds, chapterMarks);
         WriteBoth(bdmv, "CLIPINF", clipName + ClipInfoExtension(options.Target), clpi, generated);
         WriteBoth(bdmv, "PLAYLIST", clipName + PlaylistExtension(options.Target), mpls, generated);
         notes.Add($"Clip {clipName}: {facts.SourcePackets:N0} source packets, {facts.EntryPoints.Count} entry points, {tracks.Count} subtitle track(s) from '{Path.GetFileName(input)}'.");
@@ -377,8 +544,38 @@ public sealed class BdmvAuthoringService
     private static void WriteNavigationFiles(string outputRoot, string bdmv, BdmvAuthoringOptions options, IReadOnlyList<string> inputs, List<string> generated)
     {
         int titles = inputs.Count;
-        byte[] index = BdmvBinaryWriters.WriteIndex(options.Target, options.VideoFormat, options.FrameRate, titles);
-        byte[] movieObject = BdmvBinaryWriters.WriteMovieObject(options.Target, titles);
+        byte[] index = BdmvBinaryWriters.WriteIndex(options.Target, options.VideoFormat, options.FrameRate, titles, options.CreateMenu);
+        var objects = new List<IReadOnlyList<byte[]>>();
+        if (options.CreateMenu)
+        {
+            objects.Add(
+            [
+                BdmvBinaryWriters.SetStreamCommand(audioStream: 1, igStream: 1),
+                BdmvBinaryWriters.PlayPlaylistCommand(0),
+                BdmvBinaryWriters.GotoCommand(1),
+            ]);
+            for (int i = 0; i < titles; i++)
+            {
+                objects.Add(
+                [
+                    BdmvBinaryWriters.SetStreamCommand(audioStream: 1),
+                    BdmvBinaryWriters.PlayPlaylistCommand(i + 1),
+                    BdmvBinaryWriters.JumpTitleCommand(0),
+                ]);
+            }
+        }
+        else
+        {
+            for (int i = 0; i < titles; i++)
+            {
+                objects.Add(
+                [
+                    BdmvBinaryWriters.SetStreamCommand(audioStream: 1),
+                    BdmvBinaryWriters.PlayPlaylistCommand(i),
+                ]);
+            }
+        }
+        byte[] movieObject = BdmvBinaryWriters.WriteMovieObject(options.Target, objects);
         foreach (var (name, data) in new[] { ("index.bdmv", index), ("MovieObject.bdmv", movieObject) })
         {
             File.WriteAllBytes(Path.Combine(bdmv, name), data);

@@ -856,8 +856,191 @@ public sealed class BdmvAuthoringAndValidatorTests : IDisposable
         var noBackup = tree.Where(kv => !kv.Key.StartsWith("BDMV/BACKUP/index", StringComparison.OrdinalIgnoreCase)).ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.OrdinalIgnoreCase);
         Assert.Contains(BdmvStructuralValidator.Validate(noBackup, false).Errors, e => e.Contains("BACKUP"));
 
-        var bad = Damaged(tree, "BDMV/MovieObject.bdmv", b => b[50 + 4 + 7] = 9);   // PlayPL 9
+        var bad = Damaged(tree, "BDMV/MovieObject.bdmv", b =>
+        {
+            // Locate PlayPL (opcode byte0 = 0x22) inside MovieObject 0 and corrupt its playlist operand to 9.
+            int cmdStart = 54;
+            int cmdCount = BinaryPrimitives.ReadUInt16BigEndian(b.AsSpan(52));
+            for (int c = 0; c < cmdCount; c++)
+            {
+                if (b[cmdStart + c * 12] == 0x22)
+                {
+                    b[cmdStart + c * 12 + 7] = 9;
+                    break;
+                }
+            }
+        });
         Assert.Contains(BdmvStructuralValidator.Validate(bad, false).Errors, e => e.Contains("playlist"));
+    }
+
+    [Fact]
+    public void Mux_Ac3_WritesExtendedPes0xFd_AndPmtDescriptors()
+    {
+        var streams = OneVideoOneAc3();
+        using var input = new MemoryStream(SyntheticTransportStream.Create(48));
+        using var output = new MemoryStream();
+        BdavTsMuxer.Mux(input, output, streams, [], BdmvFrameRate.Fps23976);
+        byte[] data = output.ToArray();
+
+        byte[]? pmt = null;
+        int audioPusiPackets = 0;
+        for (int i = 0; i < data.Length / 192; i++)
+        {
+            int t = i * 192 + 4;
+            int pid = ((data[t + 1] & 0x1F) << 8) | data[t + 2];
+            bool pusi = (data[t + 1] & 0x40) != 0;
+            if (pid == 0x0100 && pusi && pmt == null)
+            {
+                pmt = data.AsSpan(t, 188).ToArray();
+            }
+            if (pid == 0x1100 && pusi)
+            {
+                audioPusiPackets++;
+                int afc = (data[t + 3] >> 4) & 3;
+                int payload = t + 4 + ((afc & 2) != 0 ? 1 + data[t + 4] : 0);
+                Assert.Equal(0xFD, data[payload + 3]);
+                Assert.True((data[payload + 7] & 0x01) != 0);
+                int hdrLen = data[payload + 8];
+                Assert.Equal(0x01, data[payload + 9 + hdrLen - 3]);
+                Assert.Equal(0x81, data[payload + 9 + hdrLen - 2]);
+                Assert.Equal(0x71, data[payload + 9 + hdrLen - 1]);
+            }
+        }
+        Assert.True(audioPusiPackets > 0);
+        Assert.NotNull(pmt);
+        int sectionLength = ((pmt![6] & 0x0F) << 8) | pmt[7];
+        string hex = Convert.ToHexString(pmt.AsSpan(5, 3 + sectionLength));
+        Assert.Contains("81F100F00C050441432D338104", hex);
+    }
+
+    [Fact]
+    public void PgsSupReader_RoundTripsWrittenSup_AndShiftsTimestamps()
+    {
+        var cues = new[] { new SrtCue(TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(6), "Sup line") };
+        var encoded = PgsSubtitleEncoder.Encode(cues, 1920, 1080, BdmvFrameRate.Fps23976);
+        using var ms = new MemoryStream();
+        PgsSubtitleEncoder.WriteSup(encoded, ms);
+        ms.Position = 0;
+
+        var readBack = PgsSupReader.Read(ms, timeOffset90k: 90_000);
+        Assert.Equal(encoded.Count, readBack.Count);
+        Assert.Equal(encoded[0].Pts90k + 90_000, readBack[0].Pts90k);
+        Assert.Equal(encoded[0].Segments.Count, readBack[0].Segments.Count);
+    }
+
+    [Fact]
+    public void DiscFit_PlansBitrateInsideSingleLayerBdr()
+    {
+        var options = new BdmvAuthoringOptions
+        {
+            Target = BdmvDiscTarget.BluRay,
+            AudioCodec = BdmvAudioCodec.Ac3,
+            AudioChannels = 6,
+            CreateMenu = true,
+            Subtitles = { new BdmvSubtitleSpec("a.sup", "eng") },
+        };
+        var plan = BdmvDiscFit.Plan(TimeSpan.FromMinutes(228), options);
+        Assert.InRange(plan.VideoBitrateKbps, 9_000, 15_000);
+        Assert.True(plan.EstimatedTotalBytes < BdmvAuthoringService.BdrSingleLayerBytes);
+    }
+
+    [Fact]
+    public void SourceProbe_ParsesDurationAndNamedChapters()
+    {
+        string[] lines =
+        [
+            "Input #0, matroska,webm, from 'lotr.mkv':",
+            "  Duration: 03:48:11.37, start: 0.000000, bitrate: 9230 kb/s",
+            "    Chapter #0:0: start 0.000000, end 456.790000",
+            "    Metadata:",
+            "      title           : Prologue",
+            "    Chapter #0:1: start 456.790000, end 635.760000",
+            "    Metadata:",
+            "      title           : Concerning Hobbits",
+            "    Stream #0:0(eng): Video: hevc (Main 10), yuv420p10le(tv, bt2020nc/bt2020/smpte2084), 3840x2160",
+        ];
+        var info = BdmvSourceProbe.ParseReport(lines);
+        Assert.NotNull(info.Duration);
+        Assert.InRange(info.Duration!.Value.TotalMinutes, 228.0, 228.5);
+        Assert.Equal(2, info.Chapters.Count);
+        Assert.Equal("Prologue", info.Chapters[0].Title);
+        Assert.Equal(456.79, info.Chapters[1].Start.TotalSeconds, 2);
+        Assert.True(info.Color.IsHdr);
+    }
+
+    [Fact]
+    public async Task MenuDisc_WithSupSubtitlesAndSourceChapters_PassesValidatorAndUdf250()
+    {
+        var cues = new[] { new SrtCue(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2), "Sub line") };
+        var encoded = PgsSubtitleEncoder.Encode(cues, 1920, 1080, BdmvFrameRate.Fps23976);
+        string sup = Path.Combine(_dir, "subs.sup");
+        using (var fs = File.Create(sup))
+        {
+            PgsSubtitleEncoder.WriteSup(encoded, fs);
+        }
+
+        var fake = new MenuCapableFakeFfmpeg(frames: 24 * 6);
+        var options = new BdmvAuthoringOptions
+        {
+            CustomFfmpegPath = FakeFfmpegExe(),
+            VolumeLabel = "MENU_BD",
+            AudioChannels = 6,
+            CreateMenu = true,
+            MenuTitle = "THE FELLOWSHIP OF THE RING",
+            MenuSubtitle = "EXTENDED EDITION",
+            UseSourceChapters = true,
+            FitToDisc = true,
+        };
+        options.Subtitles.Add(new BdmvSubtitleSpec(sup, "eng"));
+
+        string root = Path.Combine(_dir, "menu_out");
+        var result = await new BdmvAuthoringService { ToolRunner = fake }.AuthorAsync([MakeMovie()], root, options);
+        Assert.True(result.Success, result.ErrorMessage);
+        Assert.Equal(2, result.Clips.Count); // 00000 menu + 00001 movie
+
+        var tree = ReadTree(root);
+        Assert.True(tree.ContainsKey("BDMV/STREAM/00000.m2ts"));
+        Assert.True(tree.ContainsKey("BDMV/STREAM/00001.m2ts"));
+
+        var validation = BdmvStructuralValidator.Validate(tree, avchd: false);
+        Assert.True(validation.Errors.Count == 0, string.Join(Environment.NewLine, validation.Errors));
+        Assert.Contains(validation.Scans["00000"].Segments, s => s.Type == 0x18);
+        Assert.Equal(0x91, validation.Scans["00000"].PmtStreams[0x1400]);
+
+        // Verify source chapters landed in 00001.mpls (0s + 2s mark).
+        byte[] mpls1 = tree["BDMV/PLAYLIST/00001.mpls"];
+        int mark = (int)BinaryPrimitives.ReadUInt32BigEndian(mpls1.AsSpan(12));
+        Assert.Equal(2, BinaryPrimitives.ReadUInt16BigEndian(mpls1.AsSpan(mark + 4)));
+
+        string iso = Path.Combine(_dir, "menu_bd.iso");
+        await BdmvAuthoringService.BuildImageAsync(root, iso, options);
+        var udf = new UdfTestWalker(File.ReadAllBytes(iso));
+        Assert.Equal(0x0250, udf.Revision);
+        Assert.Contains("/BDMV/STREAM/00000.m2ts", udf.Files.Keys);
+        Assert.Contains("/BDMV/STREAM/00001.m2ts", udf.Files.Keys);
+    }
+
+    private sealed class MenuCapableFakeFfmpeg(int frames) : IExternalToolRunner
+    {
+        public Task<int> RunAsync(string executablePath, IReadOnlyList<string> arguments, string workingDirectory, Action<string>? onOutputLine, CancellationToken cancellationToken)
+        {
+            if (arguments.Contains("-encoders"))
+            {
+                onOutputLine?.Invoke(" V....D libx264              libx264 H.264 / AVC");
+                onOutputLine?.Invoke(" A....D ac3                  ATSC A/52A (AC-3)");
+                return Task.FromResult(0);
+            }
+            if (HdrToneMapping.IsProbe(arguments))
+            {
+                onOutputLine?.Invoke("  Duration: 00:00:10.00, start: 0.000000");
+                onOutputLine?.Invoke("    Chapter #0:0: start 0.000000, end 2.000000");
+                onOutputLine?.Invoke("    Chapter #0:1: start 2.000000, end 4.000000");
+                onOutputLine?.Invoke("  Stream #0:0: Video: h264 (High), yuv420p(tv, bt709), 1920x1080, 23.98 fps");
+                return Task.FromResult(1);
+            }
+            File.WriteAllBytes(arguments[^1], SyntheticTransportStream.Create(frames));
+            return Task.FromResult(0);
+        }
     }
 
     // ----- helpers ----------------------------------------------------------------------------------------------

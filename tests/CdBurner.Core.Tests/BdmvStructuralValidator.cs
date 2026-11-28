@@ -119,6 +119,8 @@ internal sealed class BdmvStructuralValidator
         uint tableLength = U32(index, (int)indexesStart);
         Expect(indexesStart + 4 + tableLength == index.Length, "index table length must reach the end of the file");
         int p = (int)indexesStart + 4;
+        bool firstInteractive = (index[p + 4] >> 6) == 1;
+        bool topInteractive = (index[p + 16] >> 6) == 1;
         for (int e = 0; e < 2; e++, p += 12)
         {
             Expect(index[p] >> 6 == 1, "first-playback and top-menu entries are HDMV objects");
@@ -126,7 +128,8 @@ internal sealed class BdmvStructuralValidator
         int titles = U16(index, p);
         p += 2;
         Expect(tableLength == 12 + 12 + 2 + 12 * titles, "index table length matches the title count");
-        Expect(titles == playlistCount, "one title per playlist");
+        bool hasMenu = firstInteractive && topInteractive && playlistCount == titles + 1;
+        Expect(hasMenu ? titles + 1 == playlistCount : titles == playlistCount, "one playlist per title (plus optional top menu)");
 
         Expect(System.Text.Encoding.ASCII.GetString(mobj, 0, 8) == "MOBJ" + Version, "MovieObject.bdmv tag/version");
         Expect(U32(mobj, 8) == 0, "MovieObject.bdmv has no extension data");
@@ -134,21 +137,39 @@ internal sealed class BdmvStructuralValidator
         Expect(40 + 4 + dataLength == mobj.Length, "MovieObject length reaches the end of the file");
         int objects = U16(mobj, 48);
         int q = 50;
-        var played = new List<int>();
+        var objectPlaylists = new List<List<int>>();
         for (int o = 0; o < objects; o++)
         {
             int commands = U16(mobj, q + 2);
             q += 4;
+            var objPls = new List<int>();
             for (int c = 0; c < commands; c++, q += 12)
             {
-                byte b0 = mobj[q], b1 = mobj[q + 1];
-                bool playPl = b0 >> 5 == 1 && ((b0 >> 3) & 3) == 0 && (b0 & 7) == 2 && (b1 & 0x0F) == 0 && (b1 & 0x80) != 0;
-                Expect(playPl, $"object {o}: command {c} is not an immediate PlayPL");
-                if (playPl)
+                byte b0 = mobj[q], b1 = mobj[q + 1], b2 = mobj[q + 2], b3 = mobj[q + 3];
+                bool isPlayPl = b0 >> 5 == 1 && ((b0 >> 3) & 3) == 0 && (b0 & 7) == 2 && (b1 & 0x0F) == 0 && (b1 & 0x80) != 0;
+                bool isSetStream = b0 == 0x51 && b1 == 0xC0 && b2 == 0x00 && b3 == 0x01;
+                bool isJumpTitle = b0 == 0x21 && b1 == 0x81;
+                bool isGoto = b0 == 0x20 && b1 == 0x81;
+                bool isBreak = b0 == 0x00 && b1 == 0x02;
+                Expect(isPlayPl || isSetStream || isJumpTitle || isGoto || isBreak, $"object {o}: command {c} is not a recognised HDMV command");
+                if (isPlayPl)
                 {
-                    played.Add((int)U32(mobj, q + 4));
+                    int pl = (int)U32(mobj, q + 4);
+                    objPls.Add(pl);
+                    Expect(_files.ContainsKey($"BDMV/PLAYLIST/{pl:D5}{ListExt}"), $"object {o} plays a playlist ({pl:D5}) that exists");
+                }
+                else if (isJumpTitle)
+                {
+                    uint targetTitle = U32(mobj, q + 4);
+                    Expect(targetTitle <= titles, $"object {o}: JumpTitle({targetTitle}) out of range 0..{titles}");
+                }
+                else if (isGoto)
+                {
+                    uint targetLine = U32(mobj, q + 4);
+                    Expect(targetLine < commands, $"object {o}: Goto({targetLine}) out of range 0..{commands - 1}");
                 }
             }
+            objectPlaylists.Add(objPls);
         }
         Expect(q == mobj.Length, "movie objects fill the file exactly");
 
@@ -157,9 +178,9 @@ internal sealed class BdmvStructuralValidator
             int objectRef = U16(index, p + 12 * t + 6);
             Expect(index[p + 12 * t] >> 6 == 1, $"title {t} is an HDMV object");
             Expect(objectRef < objects, $"title {t} refers to movie object {objectRef}");
-            if (objectRef < played.Count)
+            if (objectRef < objectPlaylists.Count)
             {
-                Expect(_files.ContainsKey($"BDMV/PLAYLIST/{played[objectRef]:D5}{ListExt}"), $"object {objectRef} plays a playlist that exists");
+                Expect(objectPlaylists[objectRef].Count > 0, $"title {t} object {objectRef} plays a playlist");
             }
         }
     }
@@ -398,8 +419,20 @@ internal sealed class BdmvStructuralValidator
                     int end = sec + 3 + sectionLength - 4;
                     while (es + 5 <= end)
                     {
-                        scan.PmtStreams[(ushort)(((data[es + 1] & 0x1F) << 8) | data[es + 2])] = data[es];
-                        es += 5 + (((data[es + 3] & 0x0F) << 8) | data[es + 4]);
+                        byte stype = data[es];
+                        ushort epid = (ushort)(((data[es + 1] & 0x1F) << 8) | data[es + 2]);
+                        int esInfoLen = ((data[es + 3] & 0x0F) << 8) | data[es + 4];
+                        scan.PmtStreams[epid] = stype;
+                        if (stype == 0x81)
+                        {
+                            var esDesc = data.AsSpan(es + 5, esInfoLen);
+                            Expect(esInfoLen >= 12, $"{name}: AC-3 PMT ES info length {esInfoLen} (want >= 12)");
+                            Expect(esDesc.IndexOf(new byte[] { 0x05, 0x04, (byte)'A', (byte)'C', (byte)'-', (byte)'3' }) >= 0,
+                                $"{name}: AC-3 PMT stream has registration descriptor 'AC-3'");
+                            Expect(esDesc.IndexOf(new byte[] { 0x81, 0x04 }) >= 0,
+                                $"{name}: AC-3 PMT stream has AC-3 audio stream descriptor (81h)");
+                        }
+                        es += 5 + esInfoLen;
                     }
                 }
                 continue;
@@ -410,7 +443,8 @@ internal sealed class BdmvStructuralValidator
                 continue;
             }
             bool isVideo = scan.PmtStreams.TryGetValue((ushort)pid, out var st) && st == 0x1B;
-            bool isGraphics = st == 0x90 && scan.PmtStreams.ContainsKey((ushort)pid);
+            bool isAc3 = st == 0x81 && scan.PmtStreams.ContainsKey((ushort)pid);
+            bool isGraphics = (st == 0x90 || st == 0x91) && scan.PmtStreams.ContainsKey((ushort)pid);
             if (!scan.PmtStreams.ContainsKey((ushort)pid))
             {
                 Errors.Add($"{name}: packet {i} on PID {pid:X} that the PMT does not list");
@@ -431,6 +465,18 @@ internal sealed class BdmvStructuralValidator
                     Expect(data[payload + 3] == 0xE0, $"{name}: video PES stream id");
                     Expect(hasPts, $"{name}: video picture at packet {i} carries a PTS");
                     scan.VideoPictures.Add(new ScannedPes(i, hasPts ? Timestamp(data, payload + 9) : 0, hasDts ? Timestamp(data, payload + 14) : null, rai));
+                }
+                if (isAc3)
+                {
+                    Expect(data[payload + 3] == 0xFD, $"{name}: AC-3 audio PES stream id at packet {i} must be extended stream 0xFD");
+                    Expect((data[payload + 7] & 0x01) != 0, $"{name}: AC-3 audio PES at packet {i} must set PES_extension_flag");
+                    int pesHdrLen = data[payload + 8];
+                    if (pesHdrLen >= 3 && payload + 9 + pesHdrLen <= t + 188)
+                    {
+                        int extAt = payload + 9 + pesHdrLen - 3;
+                        Expect(data[extAt] == 0x01 && data[extAt + 1] == 0x81 && data[extAt + 2] == 0x71,
+                            $"{name}: AC-3 audio PES at packet {i} missing 01 81 71 Blu-ray extension");
+                    }
                 }
                 if (isGraphics)
                 {
@@ -475,8 +521,74 @@ internal sealed class BdmvStructuralValidator
         Expect(6 + pesLength == payloadAt + 3 + size, $"{name}: graphics PES at packet {spn} holds exactly one segment");
         if (6 + pesLength == payloadAt + 3 + size && payloadAt + 3 + size <= b.Length)
         {
-            scan.Segments.Add(new ScannedSegment(type, pts, dts, b.AsSpan(payloadAt + 3, size).ToArray(), spn));
+            byte[] body = b.AsSpan(payloadAt + 3, size).ToArray();
+            scan.Segments.Add(new ScannedSegment(type, pts, dts, body, spn));
+            if (type == 0x18)
+            {
+                ValidateIcs(name, body);
+            }
         }
+    }
+
+    private void ValidateIcs(string name, byte[] body)
+    {
+        Expect(body.Length >= 27, $"{name}: ICS body too short ({body.Length})");
+        if (body.Length < 27)
+        {
+            return;
+        }
+        Expect(body[8] == 0xC0, $"{name}: ICS sequence descriptor must be first+last (0xC0)");
+        int dataLen = (body[9] << 16) | (body[10] << 8) | body[11];
+        Expect(12 + dataLen == body.Length, $"{name}: ICS data_len {dataLen} must equal remaining bytes {body.Length - 12}");
+        if (12 + dataLen != body.Length)
+        {
+            return;
+        }
+        int p = 12;
+        byte model = body[p++];
+        bool streamModel0 = (model & 0x80) == 0;
+        if (streamModel0)
+        {
+            p += 10; // composition_timeout_pts + selection_timeout_pts
+        }
+        p += 3; // user_timeout_duration
+        int numPages = body[p++];
+        Expect(numPages >= 1, $"{name}: ICS has {numPages} pages");
+        for (int pg = 0; pg < numPages; pg++)
+        {
+            p += 2 + 8; // page_id, page_version, uo_mask
+            // in_effects & out_effects (when 0 windows and 0 effects, 2 bytes each)
+            for (int ef = 0; ef < 2; ef++)
+            {
+                int windows = body[p++];
+                p += windows * 9;
+                int effects = body[p++];
+                for (int e = 0; e < effects; e++)
+                {
+                    p += 4;
+                    int compObjs = body[p++];
+                    for (int co = 0; co < compObjs; co++)
+                    {
+                        bool cropped = (body[p + 3] & 0x80) != 0;
+                        p += cropped ? 16 : 8;
+                    }
+                }
+            }
+            p += 6; // anim_rate, default_selected, default_activated, palette_id
+            int numBogs = body[p++];
+            Expect(numBogs >= 1, $"{name}: IG page {pg} has {numBogs} BOGs");
+            for (int b = 0; b < numBogs; b++)
+            {
+                p += 2; // default_valid_button_id_ref
+                int numBtns = body[p++];
+                for (int k = 0; k < numBtns; k++)
+                {
+                    int cmds = U16(body, p + 33);
+                    p += 35 + cmds * 12;
+                }
+            }
+        }
+        Expect(p == body.Length, $"{name}: ICS parsed end {p} matches body length {body.Length}");
     }
 
     private static long Timestamp(byte[] b, int at) =>
@@ -543,11 +655,11 @@ internal sealed class BdmvStructuralValidator
                 int stn = p + 2 + 32;   // 32 fixed bytes of the play item come first
                 int stnLength = U16(mpls, stn);
                 Expect(stn + 2 + stnLength == p + 2 + length, $"{label}: STN table ends with the play item");
-                int video = mpls[stn + 4], audio = mpls[stn + 5], pg = mpls[stn + 6];
+                int video = mpls[stn + 4], audio = mpls[stn + 5], pg = mpls[stn + 6], ig = mpls[stn + 7];
                 Expect(video == 1 && audio == 1, $"{label}: one video and one audio stream");
                 int sp = stn + 4 + 8 + 4;
                 var pids = new List<(ushort Pid, byte Coding)>();
-                for (int s = 0; s < video + audio + pg; s++)
+                for (int s = 0; s < video + audio + pg + ig; s++)
                 {
                     // Fixed 10-byte entries (length 9: type, PID, 6 reserved), as written by reference authoring
                     // tools whose discs play on hardware players; a player may step by the fixed size.

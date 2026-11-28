@@ -198,7 +198,13 @@ public static class PgsSubtitleEncoder
     /// The object segments for a bitmap: one when the coded picture fits a segment, else a first segment (flag 0x80)
     /// followed by continuation segments, the last flagged 0x40.
     /// </summary>
-    internal static IEnumerable<byte[]> ObjectBodies(byte[] pixels, int width, int height)
+    internal static IEnumerable<byte[]> ObjectBodies(byte[] pixels, int width, int height) =>
+        ObjectBodies(0, pixels, width, height);
+
+    /// <summary>
+    /// The object segments for a bitmap with an explicit object identifier.
+    /// </summary>
+    internal static IEnumerable<byte[]> ObjectBodies(ushort objectId, byte[] pixels, int width, int height)
     {
         byte[] rle = EncodeRle(pixels, width, height);
         int objectDataLength = rle.Length + 4;        // the width and height fields count
@@ -212,7 +218,7 @@ public static class PgsSubtitleEncoder
             int take = Math.Min(room, rle.Length - offset);
             bool last = offset + take >= rle.Length;
             var body = new List<byte>();
-            body.AddRange(U16(0));                    // object id
+            body.AddRange(U16(objectId));             // object id
             body.Add(0);                              // version
             body.Add((byte)((first ? 0x80 : 0) | (last ? 0x40 : 0)));
             if (first)

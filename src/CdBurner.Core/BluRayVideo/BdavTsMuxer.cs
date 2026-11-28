@@ -38,18 +38,32 @@ public static class BdavTsMuxer
     /// <summary>
     /// Reads <paramref name="tsInput"/> to its end and writes the BDAV stream to <paramref name="bdavOutput"/>.
     /// </summary>
+    public static BdmvStreamFacts Mux(
+        Stream tsInput,
+        Stream bdavOutput,
+        BdmvClipStreams streams,
+        IReadOnlyList<IReadOnlyList<PgsDisplaySet>> subtitleTracks,
+        BdmvFrameRate frameRate) =>
+        Mux(tsInput, bdavOutput, streams, subtitleTracks, frameRate, igDisplaySets: null);
+
+    /// <summary>
+    /// Reads <paramref name="tsInput"/> to its end and writes the BDAV stream to <paramref name="bdavOutput"/>,
+    /// optionally multiplexing Interactive Graphics menu display sets onto <see cref="BdmvClipStreams.InteractiveGraphicsPid"/>.
+    /// </summary>
     /// <param name="tsInput">188-byte transport packets: one H.264 video stream on <see cref="BdmvClipStreams.VideoPid"/> and one audio stream on <see cref="BdmvClipStreams.AudioPid"/>, with the PCR on the video PID.</param>
     /// <param name="bdavOutput">Receives the 192-byte source packets.</param>
     /// <param name="streams">PIDs and attributes to write into the program map.</param>
     /// <param name="subtitleTracks">One list of display sets per entry of <see cref="BdmvClipStreams.Subtitles"/>.</param>
     /// <param name="frameRate">Frame rate, for the end time of the last picture.</param>
+    /// <param name="igDisplaySets">Optional interactive graphics menu display sets for <see cref="BdmvClipStreams.InteractiveGraphicsPid"/>.</param>
     /// <exception cref="InvalidDataException">The input is not a transport stream, has no PCR, no IDR entry point or a PCR that runs backwards.</exception>
     public static BdmvStreamFacts Mux(
         Stream tsInput,
         Stream bdavOutput,
         BdmvClipStreams streams,
         IReadOnlyList<IReadOnlyList<PgsDisplaySet>> subtitleTracks,
-        BdmvFrameRate frameRate)
+        BdmvFrameRate frameRate,
+        IReadOnlyList<PgsDisplaySet>? igDisplaySets)
     {
         ArgumentNullException.ThrowIfNull(tsInput);
         ArgumentNullException.ThrowIfNull(bdavOutput);
@@ -60,16 +74,25 @@ public static class BdavTsMuxer
             throw new ArgumentException("There must be one display-set list per subtitle stream.", nameof(subtitleTracks));
         }
 
+        byte[] ac3Descriptors = streams.AudioCodec == BdmvAudioCodec.Ac3
+            ? ProbeAc3Descriptors(tsInput, streams.AudioPid, streams.AudioFormatCode)
+            : Array.Empty<byte>();
+
         var queues = streams.Subtitles.Select((s, i) => new SubtitleQueue(s.Pid, subtitleTracks[i])).ToList();
-        var counters = new Dictionary<ushort, int>();
+        if (streams.InteractiveGraphicsPid is ushort igPid && igDisplaySets is { Count: > 0 })
+        {
+            queues.Add(new SubtitleQueue(igPid, igDisplaySets));
+        }
         int patCounter = 0, pmtCounter = 0;
         byte[] pat = BuildPat(streams.PmtPid);
-        byte[] pmt = BuildPmt(streams);
+        byte[] pmt = BuildPmt(streams, ac3Descriptors);
 
         var pending = new List<Packet>();
         var entryPoints = new List<BdmvEntryPoint>();
+        var audioPesBuffer = new List<byte>();
+        int audioCc = 0;
         long index = 0;
-        long minPts = long.MaxValue, maxPts = long.MinValue, curPts = long.MinValue;
+        long minPts = long.MaxValue, maxPts = long.MinValue;
         long? firstPcr = null, lastPcr = null;
         long anchorIndex = -1, anchorPcr = 0;
         bool haveAnchor = false;
@@ -80,6 +103,20 @@ public static class BdavTsMuxer
         void Emit(byte[] ts)
         {
             pending.Add(new Packet(ts, index++));
+        }
+
+        void FlushAudioPes()
+        {
+            if (audioPesBuffer.Count == 0)
+            {
+                return;
+            }
+            byte[] pes = RewriteAc3PesToBlurayExtended(audioPesBuffer);
+            foreach (byte[] ts in PacketizePes(pes, streams.AudioPid, ref audioCc))
+            {
+                Emit(ts);
+            }
+            audioPesBuffer.Clear();
         }
 
         void Flush(long fromIdx, long toIdx, long fromPcr, double slope)
@@ -123,7 +160,7 @@ public static class BdavTsMuxer
             }
         }
 
-        // The PAT and program map lead the stream so that subtitle packets never come before the table that names them.
+        // The PAT and program map lead the stream so that subtitle/IG packets never come before the table that names them.
         Emit(PsiPacket(0, pat, ref patCounter));
         Emit(PsiPacket(streams.PmtPid, pmt, ref pmtCounter));
 
@@ -181,6 +218,23 @@ public static class BdavTsMuxer
                 payloadAt = 5 + afLength;
             }
 
+            // Blu-ray players (such as PS5) require AC-3 in extended PES (stream_id 0xFD + 0x01 0x81 0x71) rather than DVD 0xBD.
+            if (pid == streams.AudioPid && streams.AudioCodec == BdmvAudioCodec.Ac3)
+            {
+                if ((adaptation & 0x1) != 0 && payloadAt < TsPacketSize)
+                {
+                    if (payloadStart)
+                    {
+                        FlushAudioPes();
+                    }
+                    if (payloadStart || audioPesBuffer.Count > 0)
+                    {
+                        audioPesBuffer.AddRange(ts.AsSpan(payloadAt, TsPacketSize - payloadAt));
+                    }
+                }
+                continue;
+            }
+
             if (pid == streams.VideoPid && payloadStart && (adaptation & 0x1) != 0 && payloadAt + 14 <= TsPacketSize
                 && ts[payloadAt] == 0 && ts[payloadAt + 1] == 0 && ts[payloadAt + 2] == 1)
             {
@@ -189,7 +243,6 @@ public static class BdavTsMuxer
                     long pts = ParseTimestamp(ts, payloadAt + 9);
                     minPts = Math.Min(minPts, pts);
                     maxPts = Math.Max(maxPts, pts);
-                    curPts = pts;
                     InjectSubtitles(pts);
                     if (randomAccess)
                     {
@@ -231,6 +284,8 @@ public static class BdavTsMuxer
                 }
             }
         }
+
+        FlushAudioPes();
 
         if (!haveAnchor)
         {
@@ -371,7 +426,7 @@ public static class BdavTsMuxer
         return s.ToArray();
     }
 
-    private static byte[] BuildPmt(BdmvClipStreams streams)
+    private static byte[] BuildPmt(BdmvClipStreams streams, byte[] ac3Descriptors)
     {
         var body = new List<byte>
         {
@@ -383,19 +438,28 @@ public static class BdavTsMuxer
             0x05, 0x04, (byte)'H', (byte)'D', (byte)'M', (byte)'V',
             0x88, 0x04, 0x0F, 0xFF, 0xFC, 0xFC,
         };
-        void Es(byte type, ushort pid)
+        void Es(byte type, ushort pid, byte[]? descriptors = null)
         {
+            int descLen = descriptors?.Length ?? 0;
             body.Add(type);
             body.Add((byte)(0xE0 | (pid >> 8)));
             body.Add((byte)pid);
-            body.Add(0xF0);
-            body.Add(0x00);
+            body.Add((byte)(0xF0 | (descLen >> 8)));
+            body.Add((byte)descLen);
+            if (descriptors is { Length: > 0 })
+            {
+                body.AddRange(descriptors);
+            }
         }
         Es(0x1B, streams.VideoPid);
-        Es(streams.AudioCodec == BdmvAudioCodec.Lpcm ? (byte)0x80 : (byte)0x81, streams.AudioPid);
+        Es(streams.AudioCodec == BdmvAudioCodec.Lpcm ? (byte)0x80 : (byte)0x81, streams.AudioPid, ac3Descriptors);
         foreach (var (pid, _) in streams.Subtitles)
         {
             Es(0x90, pid);
+        }
+        if (streams.InteractiveGraphicsPid is ushort igPid)
+        {
+            Es(0x91, igPid);
         }
 
         int sectionLength = body.Count + 4;
@@ -403,6 +467,149 @@ public static class BdavTsMuxer
         s.AddRange(body);
         AppendCrc(s);
         return s.ToArray();
+    }
+
+    /// <summary>
+    /// Builds the 12-byte ATSC A/52 PMT descriptor loop for AC-3 (<c>0x05 "AC-3"</c> + <c>0x81</c> AC-3 Audio Stream
+    /// Descriptor) from the first valid AC-3 syncframe in <paramref name="tsInput"/>, falling back to nominal 48 kHz
+    /// parameters matching <paramref name="audioFormatCode"/> when no real AC-3 syncframe is present.
+    /// </summary>
+    internal static byte[] ProbeAc3Descriptors(Stream tsInput, ushort audioPid, int audioFormatCode)
+    {
+        int fscod = 0;
+        int frmsizecod = audioFormatCode == 6 ? 36 : 20;   // 640 kbps (5.1) or 192 kbps (stereo)
+        int bsid = 8;
+        int bsmod = 0;
+        int acmod = audioFormatCode == 6 ? 7 : 2;
+        int dsurmod = 0;
+
+        if (tsInput.CanSeek)
+        {
+            long origin = tsInput.Position;
+            try
+            {
+                byte[] pkt = new byte[TsPacketSize];
+                var pes = new List<byte>();
+                bool collecting = false;
+                int checkedPackets = 0;
+                while (checkedPackets < 4000 && ReadFully(tsInput, pkt) == TsPacketSize)
+                {
+                    checkedPackets++;
+                    if (pkt[0] != 0x47)
+                    {
+                        break;
+                    }
+                    int pid = ((pkt[1] & 0x1F) << 8) | pkt[2];
+                    if (pid != audioPid)
+                    {
+                        continue;
+                    }
+                    int afc = (pkt[3] >> 4) & 3;
+                    if ((afc & 1) == 0)
+                    {
+                        continue;
+                    }
+                    int payloadAt = 4 + ((afc & 2) != 0 ? 1 + pkt[4] : 0);
+                    if (payloadAt >= TsPacketSize)
+                    {
+                        continue;
+                    }
+                    bool pusi = (pkt[1] & 0x40) != 0;
+                    if (pusi)
+                    {
+                        if (collecting && TryParseAc3Frame(pes, out fscod, out frmsizecod, out bsid, out bsmod, out acmod, out dsurmod))
+                        {
+                            break;
+                        }
+                        pes.Clear();
+                        collecting = true;
+                    }
+                    if (collecting)
+                    {
+                        pes.AddRange(pkt.AsSpan(payloadAt, TsPacketSize - payloadAt));
+                        if (pes.Count >= 64 && TryParseAc3Frame(pes, out fscod, out frmsizecod, out bsid, out bsmod, out acmod, out dsurmod))
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                tsInput.Position = origin;
+            }
+        }
+
+        return
+        [
+            0x05, 0x04, (byte)'A', (byte)'C', (byte)'-', (byte)'3',
+            0x81, 0x04,
+            (byte)((fscod << 5) | (bsid & 0x1F)),
+            (byte)(((frmsizecod >> 1) << 2) | (dsurmod & 0x03)),
+            (byte)((bsmod << 5) | ((acmod & 0x07) << 1)),
+            0x00,
+        ];
+    }
+
+    private static bool TryParseAc3Frame(
+        List<byte> pes,
+        out int fscod, out int frmsizecod, out int bsid, out int bsmod, out int acmod, out int dsurmod)
+    {
+        fscod = 0; frmsizecod = 0; bsid = 0; bsmod = 0; acmod = 0; dsurmod = 0;
+        if (pes.Count < 16 || pes[0] != 0 || pes[1] != 0 || pes[2] != 1)
+        {
+            return false;
+        }
+        int start = 9 + pes[8];
+        for (int i = start; i + 7 <= pes.Count; i++)
+        {
+            if (pes[i] == 0x0B && pes[i + 1] == 0x77)
+            {
+                int fc = (pes[i + 4] >> 6) & 0x03;
+                int fsc = pes[i + 4] & 0x3F;
+                int bs = (pes[i + 5] >> 3) & 0x1F;
+                int bm = pes[i + 5] & 0x07;
+                int am = (pes[i + 6] >> 5) & 0x07;
+                if (fc < 3 && fsc < 38 && bs <= 10)
+                {
+                    fscod = fc;
+                    frmsizecod = fsc;
+                    bsid = bs;
+                    bsmod = bm;
+                    acmod = am;
+                    dsurmod = am == 2 ? ((pes[i + 6] >> 3) & 0x03) : 0;
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static byte[] RewriteAc3PesToBlurayExtended(List<byte> pes)
+    {
+        if (pes.Count < 9 || pes[0] != 0 || pes[1] != 0 || pes[2] != 1)
+        {
+            return pes.ToArray();
+        }
+        if (pes[3] == 0xBD && (pes[7] & 0x01) == 0)
+        {
+            int origHdrLen = pes[8];
+            if (9 + origHdrLen <= pes.Count)
+            {
+                pes[3] = 0xFD;
+                pes[7] |= 0x01;
+                pes[8] = (byte)(origHdrLen + 3);
+                int pesLen = (pes[4] << 8) | pes[5];
+                if (pesLen > 0)
+                {
+                    int newLen = pesLen + 3;
+                    pes[4] = newLen <= 0xFFFF ? (byte)(newLen >> 8) : (byte)0;
+                    pes[5] = newLen <= 0xFFFF ? (byte)newLen : (byte)0;
+                }
+                pes.InsertRange(9 + origHdrLen, [0x01, 0x81, 0x71]);
+            }
+        }
+        return pes.ToArray();
     }
 
     /// <summary>Appends the MPEG-2 CRC-32 (polynomial 0x04C11DB7, start value all ones, no final inversion).</summary>
@@ -441,7 +648,7 @@ public static class BdavTsMuxer
 
     private static IEnumerable<byte[]> PackSegment(PgsSegment segment, SubtitleQueue queue)
     {
-        bool hasDts = segment.Type == PgsSubtitleEncoder.CompositionSegment;
+        bool hasDts = segment.Type is PgsSubtitleEncoder.CompositionSegment or BdmvIgMenuEncoder.InteractiveCompositionSegment;
         int headerLength = hasDts ? 10 : 5;
         int payloadLength = 3 + segment.Body.Length;
         var pes = new List<byte>(9 + headerLength + payloadLength)
@@ -462,39 +669,49 @@ public static class BdavTsMuxer
         pes.Add((byte)segment.Body.Length);
         pes.AddRange(segment.Body);
 
+        int cc = queue.ContinuityCounter;
+        var packets = PacketizePes(pes.ToArray(), queue.Pid, ref cc).ToList();
+        queue.ContinuityCounter = cc;
+        return packets;
+    }
+
+    private static IEnumerable<byte[]> PacketizePes(byte[] pes, ushort pid, ref int continuityCounter)
+    {
+        var result = new List<byte[]>();
         int offset = 0;
         bool first = true;
-        while (offset < pes.Count)
+        while (offset < pes.Length)
         {
             var ts = new byte[TsPacketSize];
             int room = TsPacketSize - 4;
-            int take = Math.Min(room, pes.Count - offset);
+            int take = Math.Min(room, pes.Length - offset);
             ts[0] = 0x47;
-            ts[1] = (byte)((first ? 0x40 : 0x00) | (queue.Pid >> 8));
-            ts[2] = (byte)queue.Pid;
+            ts[1] = (byte)((first ? 0x40 : 0x00) | (pid >> 8));
+            ts[2] = (byte)pid;
             int fill = room - take;
             if (fill == 0)
             {
-                ts[3] = (byte)(0x10 | (queue.ContinuityCounter & 0x0F));
-                pes.CopyTo(offset, ts, 4, take);
+                ts[3] = (byte)(0x10 | (continuityCounter & 0x0F));
+                Buffer.BlockCopy(pes, offset, ts, 4, take);
             }
             else
             {
                 // Short last packet: an adaptation field of stuffing bytes makes it 188 bytes.
-                ts[3] = (byte)(0x30 | (queue.ContinuityCounter & 0x0F));
+                ts[3] = (byte)(0x30 | (continuityCounter & 0x0F));
                 ts[4] = (byte)(fill - 1);
                 if (fill > 1)
                 {
                     ts[5] = 0x00;
                     Array.Fill(ts, (byte)0xFF, 6, fill - 2);
                 }
-                pes.CopyTo(offset, ts, 4 + fill, take);
+                Buffer.BlockCopy(pes, offset, ts, 4 + fill, take);
             }
-            queue.ContinuityCounter++;
+            continuityCounter++;
             offset += take;
             first = false;
-            yield return ts;
+            result.Add(ts);
         }
+        return result;
     }
 
     private static void AppendTimestamp(List<byte> target, int prefix, long value)

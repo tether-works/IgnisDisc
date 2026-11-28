@@ -12,12 +12,13 @@ public static partial class CliCommandRunner
     /// <summary>Tests replace FFmpeg with a fake runner for the current async flow.</summary>
     internal static readonly AsyncLocal<IExternalToolRunner?> BdmvToolRunnerOverride = new();
 
-    private static readonly string[] BdmvFlags = ["overwrite", "generate-subtitles"];
+    private static readonly string[] BdmvFlags = ["overwrite", "generate-subtitles", "fit-to-disc", "menu"];
 
     private static readonly string[] BdmvOptions =
     [
         "input", "output", "target", "label", "video-format", "frame-rate", "audio", "audio-channels", "audio-language",
-        "video-bitrate", "max-video-bitrate", "chapters", "subtitle-track", "subtitle-language", "ffmpeg"
+        "video-bitrate", "max-video-bitrate", "chapters", "subtitle-track", "subtitle-language", "ffmpeg",
+        "menu-title", "menu-subtitle", "menu-background"
     ];
 
     private static BdmvAuthoringOptions BuildBdmvOptions(CommandLineArgs cmd)
@@ -106,14 +107,42 @@ public static partial class CliCommandRunner
             {
                 options.ChapterIntervalSeconds = 0;
             }
+            else if (trimmed == "source")
+            {
+                options.UseSourceChapters = true;
+            }
             else if (int.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out int seconds) && seconds is >= 0 and <= 3600)
             {
                 options.ChapterIntervalSeconds = seconds;
             }
             else
             {
-                throw new CommandLineException($"Invalid --chapters '{chapters}'. Use 'none' or an integer from 0 to 3600 seconds.");
+                throw new CommandLineException($"Invalid --chapters '{chapters}'. Use 'none', 'source', or an integer from 0 to 3600 seconds.");
             }
+        }
+
+        if (cmd.HasFlag("fit-to-disc"))
+        {
+            options.FitToDisc = true;
+        }
+        if (cmd.HasFlag("menu"))
+        {
+            options.CreateMenu = true;
+        }
+        if (cmd.GetOption("menu-title") is { } menuTitle)
+        {
+            options.MenuTitle = menuTitle;
+            options.CreateMenu = true;
+        }
+        if (cmd.GetOption("menu-subtitle") is { } menuSubtitle)
+        {
+            options.MenuSubtitle = menuSubtitle;
+            options.CreateMenu = true;
+        }
+        if (cmd.GetOption("menu-background") is { } menuBackground)
+        {
+            options.MenuBackgroundImagePath = Path.GetFullPath(menuBackground);
+            options.CreateMenu = true;
         }
 
         foreach (string raw in cmd.GetOptions("subtitle-track"))
@@ -226,7 +255,8 @@ public static partial class CliCommandRunner
                     frameRate = options.FrameRate.ToString(),
                     audio = options.AudioCodec.ToString(),
                     udfRevision = outputIsIso ? "2.50" : null,
-                    titleCount = result.Clips.Count,
+                    hasMenu = options.CreateMenu,
+                    titleCount = movies.Count,
                     clips = result.Clips.Select(c => new { clipName = c.ClipName, sourcePackets = c.SourcePackets, entryPoints = c.EntryPoints, subtitles = c.Subtitles }).ToArray(),
                     files = result.GeneratedFiles,
                     totalBytes,

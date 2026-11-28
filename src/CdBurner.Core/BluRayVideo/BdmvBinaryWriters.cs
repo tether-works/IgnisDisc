@@ -14,6 +14,8 @@ namespace CdBurner.Core.BluRayVideo;
 /// <param name="PmtPid">PID of the program map table.</param>
 /// <param name="VideoFormat">Picture size code.</param>
 /// <param name="FrameRate">Frame rate code.</param>
+/// <param name="InteractiveGraphicsPid">Optional IG menu PID (<c>0x1400</c>), or null when no menu stream is present.</param>
+/// <param name="InteractiveGraphicsLanguage">ISO 639-2 language code of the IG menu stream.</param>
 public sealed record BdmvClipStreams(
     ushort VideoPid,
     ushort AudioPid,
@@ -23,7 +25,9 @@ public sealed record BdmvClipStreams(
     IReadOnlyList<(ushort Pid, string Language)> Subtitles,
     ushort PmtPid,
     BdmvVideoFormat VideoFormat,
-    BdmvFrameRate FrameRate)
+    BdmvFrameRate FrameRate,
+    ushort? InteractiveGraphicsPid = null,
+    string InteractiveGraphicsLanguage = "eng")
 {
     /// <summary>Standard PIDs of a Blu-ray main title.</summary>
     public const ushort PrimaryVideoPid = 0x1011;
@@ -33,6 +37,9 @@ public sealed record BdmvClipStreams(
 
     /// <summary>First presentation-graphics PID.</summary>
     public const ushort FirstGraphicsPid = 0x1200;
+
+    /// <summary>First interactive-graphics (menu) PID.</summary>
+    public const ushort PrimaryInteractiveGraphicsPid = 0x1400;
 
     /// <summary>PID of the program map table the muxer writes.</summary>
     public const ushort ProgramMapPid = 0x0100;
@@ -121,7 +128,14 @@ public static class BdmvBinaryWriters
     /// application info (video format and frame rate of the disc) and an index table in which the first-playback entry,
     /// the top-menu entry and every title run the movie object of the same number.
     /// </summary>
-    public static byte[] WriteIndex(BdmvDiscTarget target, BdmvVideoFormat format, BdmvFrameRate rate, int titleCount)
+    public static byte[] WriteIndex(BdmvDiscTarget target, BdmvVideoFormat format, BdmvFrameRate rate, int titleCount) =>
+        WriteIndex(target, format, rate, titleCount, hasTopMenu: false);
+
+    /// <summary>
+    /// <c>index.bdmv</c> with optional Top Menu routing: when <paramref name="hasTopMenu"/> is true, FirstPlayback and
+    /// TopMenu run interactive HDMV object 0 and titles <c>1..titleCount</c> run movie objects <c>1..titleCount</c>.
+    /// </summary>
+    public static byte[] WriteIndex(BdmvDiscTarget target, BdmvVideoFormat format, BdmvFrameRate rate, int titleCount, bool hasTopMenu)
     {
         if (titleCount is < 1 or > 999)
         {
@@ -146,23 +160,24 @@ public static class BdmvBinaryWriters
 
         // Indexes(): length, first playback, top menu, title count, titles. Every entry is 12 bytes.
         w.U32((uint)(12 + 12 + 2 + 12 * titleCount));
-        WriteHdmvIndexEntry(w, objectNumber: 0, titleAccessType: null);
-        WriteHdmvIndexEntry(w, objectNumber: 0, titleAccessType: null);
+        WriteHdmvIndexEntry(w, objectNumber: 0, titleAccessType: null, interactive: hasTopMenu);
+        WriteHdmvIndexEntry(w, objectNumber: 0, titleAccessType: null, interactive: hasTopMenu);
         w.U16((ushort)titleCount);
         for (int i = 0; i < titleCount; i++)
         {
-            WriteHdmvIndexEntry(w, objectNumber: i, titleAccessType: 0);
+            WriteHdmvIndexEntry(w, objectNumber: hasTopMenu ? i + 1 : i, titleAccessType: 0, interactive: false);
         }
 
         return w.ToArray();
     }
 
-    private static void WriteHdmvIndexEntry(BeWriter w, int objectNumber, int? titleAccessType)
+    private static void WriteHdmvIndexEntry(BeWriter w, int objectNumber, int? titleAccessType, bool interactive)
     {
         // object_type 01 = HDMV; titles also carry a 2-bit access type, the first-playback and top-menu entries do not.
         uint first = 0x4000_0000u | (uint)((titleAccessType ?? 0) << 28);
         w.U32(first);
-        w.U32((uint)objectNumber & 0xFFFF);   // playback_type 00 (movie), 14 reserved bits, id_ref
+        uint second = (interactive ? 0x4000_0000u : 0u) | ((uint)objectNumber & 0xFFFF);
+        w.U32(second);   // playback_type (00 movie / 01 interactive), 14 reserved bits, id_ref
         w.U32(0);
     }
 
@@ -174,6 +189,20 @@ public static class BdmvBinaryWriters
     /// </summary>
     public static byte[] WriteMovieObject(BdmvDiscTarget target, int titleCount)
     {
+        var objects = new List<IReadOnlyList<byte[]>>(titleCount);
+        for (int i = 0; i < titleCount; i++)
+        {
+            objects.Add([PlayPlaylistCommand(i)]);
+        }
+        return WriteMovieObject(target, objects);
+    }
+
+    /// <summary>
+    /// Writes <c>MovieObject.bdmv</c> from explicit HDMV movie objects, each carrying one or more 12-byte commands.
+    /// </summary>
+    public static byte[] WriteMovieObject(BdmvDiscTarget target, IReadOnlyList<IReadOnlyList<byte[]>> objects)
+    {
+        ArgumentNullException.ThrowIfNull(objects);
         var w = new BeWriter();
         w.Ascii("MOBJ");
         w.Ascii(VersionFor(target));
@@ -183,12 +212,19 @@ public static class BdmvBinaryWriters
         int lengthAt = w.Position;
         w.U32(0);                    // length of everything after this field, patched below
         w.U32(0);                    // reserved
-        w.U16((ushort)titleCount);
-        for (int i = 0; i < titleCount; i++)
+        w.U16((ushort)objects.Count);
+        foreach (var cmds in objects)
         {
             w.U16(0);                // resume intention, menu-call mask, title-search mask all 0; 13 reserved bits
-            w.U16(1);                // one command
-            w.Bytes(PlayPlaylistCommand(i));
+            w.U16((ushort)cmds.Count);
+            foreach (byte[] cmd in cmds)
+            {
+                if (cmd.Length != 12)
+                {
+                    throw new ArgumentException("Every HDMV navigation command must be 12 bytes.", nameof(objects));
+                }
+                w.Bytes(cmd);
+            }
         }
 
         w.PatchU32(lengthAt, (uint)(w.Position - lengthAt - 4));
@@ -205,6 +241,66 @@ public static class BdmvBinaryWriters
         command[0] = (1 << 5) | (0 << 3) | 2;    // operand count 1, group BRANCH 0, sub-group PLAY 2
         command[1] = 0x80;                        // operand 1 immediate, operand 2 register, branch option PLAY_PL = 0
         BinaryPrimitives.WriteUInt32BigEndian(command.AsSpan(4), (uint)playlistNumber);
+        return command;
+    }
+
+    /// <summary>
+    /// The 12-byte HDMV <c>SetStream</c> command (SET / SETSYSTEM 0x01) setting primary audio, presentation graphics,
+    /// and/or interactive graphics stream numbers (1-based) without touching unspecified streams.
+    /// </summary>
+    public static byte[] SetStreamCommand(int? audioStream, int? pgStream = null, bool? pgDisplay = null, int? igStream = null)
+    {
+        var command = new byte[12];
+        command[0] = (2 << 5) | (2 << 3) | 1;    // 2 operands, SET (2), SETSYSTEM (1)
+        command[1] = 0xC0;                        // imm_op1=1, imm_op2=1
+        command[2] = 0x00;
+        command[3] = 0x01;                        // INSN_SET_STREAM
+
+        uint dst = 0;
+        if (audioStream is int a)
+        {
+            dst |= 0x8000_0000u | (((uint)a & 0xFFFu) << 16);
+        }
+        if (pgStream is int pg)
+        {
+            dst |= 0x0000_8000u | (pgDisplay == true ? 0x4000u : 0u) | ((uint)pg & 0xFFFu);
+        }
+        uint src = 0;
+        if (igStream is int ig)
+        {
+            src |= 0x8000_0000u | (((uint)ig & 0xFFu) << 16);
+        }
+        BinaryPrimitives.WriteUInt32BigEndian(command.AsSpan(4), dst);
+        BinaryPrimitives.WriteUInt32BigEndian(command.AsSpan(8), src);
+        return command;
+    }
+
+    /// <summary>The 12-byte HDMV <c>JumpTitle(titleNumber)</c> command (<c>0</c> = Top Menu, <c>1..N</c> = Title 1..N).</summary>
+    public static byte[] JumpTitleCommand(int titleNumber)
+    {
+        var command = new byte[12];
+        command[0] = (1 << 5) | (0 << 3) | 1;    // 1 operand, BRANCH (0), JUMP (1)
+        command[1] = 0x81;                        // imm_op1=1, branch_opt = INSN_JUMP_TITLE (1)
+        BinaryPrimitives.WriteUInt32BigEndian(command.AsSpan(4), (uint)titleNumber);
+        return command;
+    }
+
+    /// <summary>The 12-byte HDMV <c>Goto(lineIndex)</c> command within the current movie object.</summary>
+    public static byte[] GotoCommand(int lineIndex)
+    {
+        var command = new byte[12];
+        command[0] = (1 << 5) | (0 << 3) | 0;    // 1 operand, BRANCH (0), GOTO (0)
+        command[1] = 0x81;                        // imm_op1=1, branch_opt = INSN_GOTO (1)
+        BinaryPrimitives.WriteUInt32BigEndian(command.AsSpan(4), (uint)lineIndex);
+        return command;
+    }
+
+    /// <summary>The 12-byte HDMV <c>Break</c> command.</summary>
+    public static byte[] BreakCommand()
+    {
+        var command = new byte[12];
+        command[0] = 0x00;                        // 0 operands, BRANCH (0), GOTO (0)
+        command[1] = 0x02;                        // branch_opt = INSN_BREAK (2)
         return command;
     }
 
@@ -232,8 +328,8 @@ public static class BdmvBinaryWriters
 
     /// <summary>
     /// A movie playlist with one play item that plays <paramref name="clipName"/> from <paramref name="inTime45k"/> to
-    /// <paramref name="outTime45k"/>. The item's stream table lists the video, the audio and the subtitle streams; the
-    /// playlist marks hold one entry mark at the start and one per chapter interval.
+    /// <paramref name="outTime45k"/>. The item's stream table lists the video, the audio and the subtitle/IG streams; the
+    /// playlist marks hold one entry mark at the start and one per chapter interval or <paramref name="customMarks45k"/>.
     /// </summary>
     public static byte[] WritePlaylist(
         BdmvDiscTarget target,
@@ -241,7 +337,10 @@ public static class BdmvBinaryWriters
         long inTime45k,
         long outTime45k,
         BdmvClipStreams streams,
-        int chapterIntervalSeconds)
+        int chapterIntervalSeconds,
+        IReadOnlyList<long>? customMarks45k = null,
+        byte stillMode = 0,
+        ushort stillTime = 0)
     {
         ArgumentNullException.ThrowIfNull(streams);
         if (clipName.Length != 5)
@@ -288,18 +387,29 @@ public static class BdmvBinaryWriters
         w.U32((uint)outTime45k);
         w.Zeros(8);                  // UO mask
         w.U8(0);                     // random access allowed
-        w.U8(0);                     // still mode: none
-        w.U16(0);
+        w.U8(stillMode);             // 0=none, 1=timed still, 2=infinite still
+        w.U16(stillMode == 1 ? stillTime : (ushort)0);
 
         WriteStreamNumberTable(w, streams);
 
         w.PatchU16(itemLengthAt, (ushort)(w.Position - itemLengthAt - 2));
         w.PatchU32(playListLengthAt, (uint)(w.Position - playListLengthAt - 4));
 
-        // PlayListMark(): one entry mark at the start, then one per chapter interval.
+        // PlayListMark(): one entry mark at the start, then source chapters or fixed interval.
         w.PatchU32(listAt + 4, (uint)w.Position);
         var marks = new List<long> { inTime45k };
-        if (chapterIntervalSeconds > 0)
+        if (customMarks45k is { Count: > 0 })
+        {
+            long maxMark = outTime45k - 2 * Clock45k;
+            foreach (long raw in customMarks45k)
+            {
+                if (raw > marks[^1] && raw < maxMark)
+                {
+                    marks.Add(raw);
+                }
+            }
+        }
+        else if (chapterIntervalSeconds > 0)
         {
             long step = chapterIntervalSeconds * Clock45k;
             for (long t = inTime45k + step; t < outTime45k - 5 * Clock45k; t += step)
@@ -331,7 +441,7 @@ public static class BdmvBinaryWriters
         w.U8(1);                     // primary video
         w.U8(1);                     // primary audio
         w.U8((byte)s.Subtitles.Count);
-        w.U8(0);                     // interactive graphics
+        w.U8((byte)(s.InteractiveGraphicsPid.HasValue ? 1 : 0)); // interactive graphics
         w.U8(0);                     // secondary audio
         w.U8(0);                     // secondary video
         w.U8(0);                     // picture-in-picture subtitles
@@ -356,6 +466,15 @@ public static class BdmvBinaryWriters
             w.U8(5);
             w.U8(0x90);              // presentation graphics
             w.Ascii(Language(language));
+            w.U8(0);
+        }
+
+        if (s.InteractiveGraphicsPid is ushort igPid)
+        {
+            WriteStreamEntry(w, igPid);
+            w.U8(5);
+            w.U8(0x91);              // interactive graphics
+            w.Ascii(Language(s.InteractiveGraphicsLanguage));
             w.U8(0);
         }
 
@@ -441,7 +560,7 @@ public static class BdmvBinaryWriters
         w.U8(1);                     // programs
         w.U32(0);                    // SPN_program_sequence_start
         w.U16(streams.PmtPid);
-        w.U8((byte)(2 + streams.Subtitles.Count));
+        w.U8((byte)(2 + streams.Subtitles.Count + (streams.InteractiveGraphicsPid.HasValue ? 1 : 0)));
         w.U8(0);                     // reserved
 
         // Every StreamCodingInfo is 22 bytes: length 21, five bytes that depend on the stream type, a 12-character
@@ -467,6 +586,16 @@ public static class BdmvBinaryWriters
             w.U8(StreamCodingInfoLength);
             w.U8(0x90);
             w.Ascii(Language(language));
+            w.U8(0);
+            WriteNoIsrc(w);
+        }
+
+        if (streams.InteractiveGraphicsPid is ushort igPid)
+        {
+            w.U16(igPid);
+            w.U8(StreamCodingInfoLength);
+            w.U8(0x91);
+            w.Ascii(Language(streams.InteractiveGraphicsLanguage));
             w.U8(0);
             WriteNoIsrc(w);
         }

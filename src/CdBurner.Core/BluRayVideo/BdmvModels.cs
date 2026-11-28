@@ -94,7 +94,25 @@ public sealed class BdmvAuthoringOptions
     /// <summary>A chapter mark every this many seconds; 0 gives one mark at the start only.</summary>
     public int ChapterIntervalSeconds { get; set; } = 300;
 
-    /// <summary>Subtitle tracks (at most 8), burned to PGS bitmap streams.</summary>
+    /// <summary>Import chapter timestamps from the source movie container instead of fixed intervals.</summary>
+    public bool UseSourceChapters { get; set; }
+
+    /// <summary>Plan the average and peak video bitrate automatically so all movies fit inside <see cref="CapacityBytes"/>.</summary>
+    public bool FitToDisc { get; set; }
+
+    /// <summary>Create a 1-page HDMV Interactive Graphics Top Menu clip (<c>00000</c>) with Play / Play with Subtitles buttons.</summary>
+    public bool CreateMenu { get; set; }
+
+    /// <summary>Title text rendered on the Top Menu backdrop when <see cref="CreateMenu"/> is true; null uses <see cref="VolumeLabel"/>.</summary>
+    public string? MenuTitle { get; set; }
+
+    /// <summary>Optional subtitle line rendered beneath <see cref="MenuTitle"/> on the Top Menu backdrop.</summary>
+    public string? MenuSubtitle { get; set; }
+
+    /// <summary>Optional image file (PNG/JPG) used as the Top Menu backdrop.</summary>
+    public string? MenuBackgroundImagePath { get; set; }
+
+    /// <summary>Subtitle tracks (at most 8), burned to PGS bitmap streams (.srt or .sup).</summary>
     public IList<BdmvSubtitleSpec> Subtitles { get; } = new List<BdmvSubtitleSpec>();
 
     /// <summary>Path of an FFmpeg executable; null uses the one found on the machine.</summary>

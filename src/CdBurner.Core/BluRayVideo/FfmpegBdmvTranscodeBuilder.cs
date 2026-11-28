@@ -103,11 +103,98 @@ public static class FfmpegBdmvTranscodeBuilder
         else
         {
             int channels = options.AudioChannels == 6 ? 6 : 2;
-            args.AddRange(["-c:a", "ac3", "-ar", "48000", "-ac", channels.ToString(inv), "-b:a", channels == 6 ? "448k" : "192k"]);
+            string audioBitrate = channels == 6
+                ? (options.Target == BdmvDiscTarget.BluRay ? "640k" : "448k")
+                : "192k";
+            args.AddRange(["-c:a", "ac3", "-ar", "48000", "-ac", channels.ToString(inv), "-b:a", audioBitrate]);
         }
 
         args.AddRange(
         [
+            "-f", "mpegts",
+            "-streamid", $"0:{BdmvClipStreams.PrimaryVideoPid.ToString(inv)}",
+            "-streamid", $"1:{BdmvClipStreams.PrimaryAudioPid.ToString(inv)}",
+            "-mpegts_pmt_start_pid", BdmvClipStreams.ProgramMapPid.ToString(inv),
+            "-mpegts_transport_stream_id", "1",
+            "-pcr_period", "40",
+            outputTsPath,
+        ]);
+        return args;
+    }
+
+    /// <summary>
+    /// Builds the FFmpeg arguments that encode a still 1920×1080 backdrop PNG into a Blu-ray compliant H.264 menu clip
+    /// with silent 48 kHz audio matching <paramref name="options"/>.
+    /// </summary>
+    public static IReadOnlyList<string> BuildMenuClip(string backdropPngPath, string outputTsPath, BdmvAuthoringOptions options, int durationSeconds = 10)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(backdropPngPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(outputTsPath);
+        ArgumentNullException.ThrowIfNull(options);
+
+        var (width, height) = BdmvBinaryWriters.VideoSize(options.VideoFormat);
+        bool interlaced = options.VideoFormat == BdmvVideoFormat.Hd1080i;
+        string fraction = FrameRateFraction(options.FrameRate);
+        var inv = CultureInfo.InvariantCulture;
+        string dur = Math.Max(2, durationSeconds).ToString(inv);
+
+        var x264 = new List<string>
+        {
+            "bluray-compat=1",
+            "open-gop=0",
+            $"keyint={KeyFrameInterval(options.FrameRate)}",
+            "min-keyint=1",
+            "slices=4",
+            "bframes=3",
+            "ref=3",
+            "vbv-maxrate=20000",
+            "vbv-bufsize=30000",
+            "nal-hrd=vbr",
+            "aud=1",
+            "colorprim=bt709",
+            "transfer=bt709",
+            "colormatrix=bt709",
+            "force-cfr=1",
+        };
+        if (interlaced)
+        {
+            x264.Add("tff=1");
+        }
+
+        string channelLayout = options.AudioCodec == BdmvAudioCodec.Ac3 && options.AudioChannels == 6 ? "5.1" : "stereo";
+        var args = new List<string>
+        {
+            "-hide_banner", "-nostdin", "-y",
+            "-loop", "1", "-framerate", fraction, "-t", dur, "-i", backdropPngPath,
+            "-f", "lavfi", "-t", dur, "-i", $"anullsrc=channel_layout={channelLayout}:sample_rate=48000",
+            "-map", "0:v:0", "-map", "1:a:0",
+            "-vf", $"scale={width}:{height},setsar=1,format=yuv420p",
+            "-c:v", "libx264", "-preset", "medium", "-profile:v", "high", "-level:v", "4.1",
+            "-b:v", "8000k", "-maxrate", "20000k", "-bufsize", "30000k",
+            "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+            "-x264-params", string.Join(':', x264),
+        };
+        if (interlaced)
+        {
+            args.AddRange(["-flags", "+ilme+ildct"]);
+        }
+
+        if (options.AudioCodec == BdmvAudioCodec.Lpcm)
+        {
+            args.AddRange(["-c:a", "pcm_bluray", "-ar", "48000", "-ac", "2", "-sample_fmt", "s16"]);
+        }
+        else
+        {
+            int channels = options.AudioChannels == 6 ? 6 : 2;
+            string audioBitrate = channels == 6
+                ? (options.Target == BdmvDiscTarget.BluRay ? "640k" : "448k")
+                : "192k";
+            args.AddRange(["-c:a", "ac3", "-ar", "48000", "-ac", channels.ToString(inv), "-b:a", audioBitrate]);
+        }
+
+        args.AddRange(
+        [
+            "-shortest",
             "-f", "mpegts",
             "-streamid", $"0:{BdmvClipStreams.PrimaryVideoPid.ToString(inv)}",
             "-streamid", $"1:{BdmvClipStreams.PrimaryAudioPid.ToString(inv)}",
