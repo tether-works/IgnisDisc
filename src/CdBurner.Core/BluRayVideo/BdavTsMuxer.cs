@@ -96,6 +96,7 @@ public static class BdavTsMuxer
         long? firstPcr = null, lastPcr = null;
         long anchorIndex = -1, anchorPcr = 0;
         bool haveAnchor = false;
+        bool emittedMediaPacket = false;
         double lastSlope = 0;
         byte[] ioBuffer = new byte[TsPacketSize];
 
@@ -116,6 +117,7 @@ public static class BdavTsMuxer
             {
                 Emit(ts);
             }
+            emittedMediaPacket = true;
             audioPesBuffer.Clear();
         }
 
@@ -138,6 +140,12 @@ public static class BdavTsMuxer
 
         void InjectSubtitles(long videoPts)
         {
+            // Wait until the first random-access video picture and initial PCR are already emitted so players
+            // seeking to EP_map[0] or locking STC on the initial PCR never skip early IG/PGS display sets.
+            if (!haveAnchor || entryPoints.Count == 0)
+            {
+                return;
+            }
             foreach (var q in queues)
             {
                 while (q.Sets.Count > 0)
@@ -183,12 +191,18 @@ public static class BdavTsMuxer
             int pid = ((ioBuffer[1] & 0x1F) << 8) | ioBuffer[2];
             if (pid == 0)
             {
-                Emit(PsiPacket(0, pat, ref patCounter));
+                if (emittedMediaPacket)
+                {
+                    Emit(PsiPacket(0, pat, ref patCounter));
+                }
                 continue;
             }
             if (pid == streams.PmtPid)
             {
-                Emit(PsiPacket(streams.PmtPid, pmt, ref pmtCounter));
+                if (emittedMediaPacket)
+                {
+                    Emit(PsiPacket(streams.PmtPid, pmt, ref pmtCounter));
+                }
                 continue;
             }
             if (pid != streams.VideoPid && pid != streams.AudioPid)
@@ -235,6 +249,7 @@ public static class BdavTsMuxer
                 continue;
             }
 
+            bool parsedVideoPts = false;
             if (pid == streams.VideoPid && payloadStart && (adaptation & 0x1) != 0 && payloadAt + 14 <= TsPacketSize
                 && ts[payloadAt] == 0 && ts[payloadAt + 1] == 0 && ts[payloadAt + 2] == 1)
             {
@@ -243,7 +258,7 @@ public static class BdavTsMuxer
                     long pts = ParseTimestamp(ts, payloadAt + 9);
                     minPts = Math.Min(minPts, pts);
                     maxPts = Math.Max(maxPts, pts);
-                    InjectSubtitles(pts);
+                    parsedVideoPts = true;
                     if (randomAccess)
                     {
                         entryPoints.Add(new BdmvEntryPoint(pts, index));
@@ -253,6 +268,7 @@ public static class BdavTsMuxer
 
             long thisIndex = index;
             Emit(ts);
+            emittedMediaPacket = true;
 
             if (pcr is long pcrValue && pid == streams.VideoPid)
             {
@@ -283,9 +299,18 @@ public static class BdavTsMuxer
                     anchorPcr = pcrValue;
                 }
             }
+
+            if ((parsedVideoPts || pcr.HasValue) && haveAnchor && entryPoints.Count > 0 && maxPts != long.MinValue)
+            {
+                InjectSubtitles(maxPts);
+            }
         }
 
         FlushAudioPes();
+        if (haveAnchor && entryPoints.Count > 0 && maxPts != long.MinValue)
+        {
+            InjectSubtitles(maxPts);
+        }
 
         if (!haveAnchor)
         {
@@ -380,32 +405,57 @@ public static class BdavTsMuxer
     /// there is none. The stream position is put back where it was. FFmpeg starts its time stamps a little after zero,
     /// and subtitle times (which count from the start of the movie) must be moved by the same amount.
     /// </summary>
-    public static long? FindFirstVideoPts(Stream tsInput, ushort videoPid)
+    public static long? FindFirstVideoPts(Stream tsInput, ushort videoPid) =>
+        FindStreamTiming(tsInput, videoPid)?.FirstVideoPts90k;
+
+    /// <summary>
+    /// Scans a seekable transport stream for the first/last video picture presentation time stamps (90 kHz) and the
+    /// first 90 kHz PCR base carried on <paramref name="videoPid"/>, restoring <paramref name="tsInput"/>'s position.
+    /// </summary>
+    public static (long FirstVideoPts90k, long LastVideoPts90k, long? FirstPcr90k)? FindStreamTiming(Stream tsInput, ushort videoPid)
     {
         ArgumentNullException.ThrowIfNull(tsInput);
         long origin = tsInput.Position;
         try
         {
             byte[] packet = new byte[TsPacketSize];
+            long? firstVideoPts = null;
+            long lastVideoPts = 0;
+            long? firstPcr90k = null;
             while (ReadFully(tsInput, packet) == TsPacketSize)
             {
                 if (packet[0] != 0x47)
                 {
-                    return null;
+                    break;
                 }
                 int pid = ((packet[1] & 0x1F) << 8) | packet[2];
-                if (pid != videoPid || (packet[1] & 0x40) == 0 || ((packet[3] >> 4) & 1) == 0)
+                if (pid != videoPid)
                 {
                     continue;
                 }
-                int payloadAt = 4 + (((packet[3] >> 5) & 1) != 0 ? 1 + packet[4] : 0);
-                if (payloadAt + 14 <= TsPacketSize && packet[payloadAt] == 0 && packet[payloadAt + 1] == 0 && packet[payloadAt + 2] == 1
+
+                int adaptation = (packet[3] >> 4) & 3;
+                int payloadAt = 4;
+                if ((adaptation & 2) != 0)
+                {
+                    int afLen = packet[4];
+                    if (firstPcr90k == null && afLen >= 7 && (packet[5] & 0x10) != 0 && 5 + afLen <= TsPacketSize)
+                    {
+                        firstPcr90k = ((long)packet[6] << 25) | ((long)packet[7] << 17) | ((long)packet[8] << 9) | ((long)packet[9] << 1) | (uint)(packet[10] >> 7);
+                    }
+                    payloadAt = 5 + afLen;
+                }
+
+                if ((packet[1] & 0x40) != 0 && (adaptation & 1) != 0
+                    && payloadAt + 14 <= TsPacketSize && packet[payloadAt] == 0 && packet[payloadAt + 1] == 0 && packet[payloadAt + 2] == 1
                     && (packet[payloadAt + 7] & 0x80) != 0)
                 {
-                    return ParseTimestamp(packet, payloadAt + 9);
+                    long pts = ParseTimestamp(packet, payloadAt + 9);
+                    firstVideoPts ??= pts;
+                    lastVideoPts = Math.Max(lastVideoPts, pts);
                 }
             }
-            return null;
+            return firstVideoPts is long first ? (first, Math.Max(first, lastVideoPts), firstPcr90k) : null;
         }
         finally
         {
@@ -648,7 +698,8 @@ public static class BdavTsMuxer
 
     private static IEnumerable<byte[]> PackSegment(PgsSegment segment, SubtitleQueue queue)
     {
-        bool hasDts = segment.Type is PgsSubtitleEncoder.CompositionSegment or BdmvIgMenuEncoder.InteractiveCompositionSegment;
+        bool hasDts = segment.Type is PgsSubtitleEncoder.CompositionSegment or BdmvIgMenuEncoder.InteractiveCompositionSegment
+            || (segment.Dts90k > 0 && segment.Dts90k != segment.Pts90k);
         int headerLength = hasDts ? 10 : 5;
         int payloadLength = 3 + segment.Body.Length;
         var pes = new List<byte>(9 + headerLength + payloadLength)

@@ -375,15 +375,20 @@ public sealed class BdmvAuthoringService
             throw new InvalidDataException($"FFmpeg could not encode the Top Menu clip (exit code {exit}): {string.Join(" | ", tail)}");
         }
 
-        long pictureStart;
+        (long FirstVideoPts90k, long LastVideoPts90k, long? FirstPcr90k) timing;
         using (var probe = new FileStream(tsPath, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16, FileOptions.SequentialScan))
         {
-            pictureStart = BdavTsMuxer.FindFirstVideoPts(probe, BdmvClipStreams.PrimaryVideoPid)
+            timing = BdavTsMuxer.FindStreamTiming(probe, BdmvClipStreams.PrimaryVideoPid)
                 ?? throw new InvalidDataException("The Top Menu stream has no video picture with a time stamp.");
         }
 
-        long igPts = pictureStart;
-        long igDts = Math.Max(0, pictureStart - 9_000);
+        long pictureStart = timing.FirstVideoPts90k;
+        // Schedule IG decoding strictly after the initial PCR locks the hardware decoder clock (STC) and before
+        // the first composition PTS, leaving a comfortable window ahead of video presentation when available.
+        long igDts = timing.FirstPcr90k is long firstPcr
+            ? (firstPcr + 36_000 <= pictureStart ? firstPcr + 18_000 : firstPcr + 900)
+            : Math.Max(0, pictureStart - 9_000);
+        long igPts = Math.Max(pictureStart, igDts + 9_000);
         IReadOnlyList<PgsDisplaySet> igSets;
         BdmvIgBudgetSummary? multiPageBudget = null;
         if (options.MenuScenes)
@@ -728,36 +733,24 @@ public sealed class BdmvAuthoringService
             ]);
             for (int i = 0; i < titles; i++)
             {
-                if (options.MenuScenes)
+                var cmds = new List<byte[]>();
+                bool titleHasSubtitles = i < titleClips.Count && titleClips[i].Subtitles > 0;
+                if (titleHasSubtitles)
                 {
-                    var cmds = new List<byte[]>();
-                    bool titleHasSubtitles = i < titleClips.Count && titleClips[i].Subtitles > 0;
-                    if (titleHasSubtitles)
-                    {
-                        cmds.Add(BdmvBinaryWriters.CompareCommand(HdmvCompareOp.Equal, BdmvIgMenuEncoder.SubtitleEnabledGpr, 1));
-                        cmds.Add(BdmvBinaryWriters.SetStreamCommand(audioStream: 1, pgStream: 1, pgDisplay: true));
-                        cmds.Add(BdmvBinaryWriters.CompareCommand(HdmvCompareOp.NotEqual, BdmvIgMenuEncoder.SubtitleEnabledGpr, 1));
-                        cmds.Add(BdmvBinaryWriters.SetStreamCommand(audioStream: 1, pgStream: 1, pgDisplay: false));
-                    }
-                    else
-                    {
-                        cmds.Add(BdmvBinaryWriters.SetStreamCommand(audioStream: 1));
-                    }
-                    cmds.Add(i == 0
-                        ? BdmvBinaryWriters.PlayPlaylistMarkCommand(1, BdmvIgMenuEncoder.ChapterMarkGpr)
-                        : BdmvBinaryWriters.PlayPlaylistCommand(i + 1));
-                    cmds.Add(BdmvBinaryWriters.JumpTitleCommand(0));
-                    objects.Add(cmds);
+                    cmds.Add(BdmvBinaryWriters.CompareCommand(HdmvCompareOp.Equal, BdmvIgMenuEncoder.SubtitleEnabledGpr, 1));
+                    cmds.Add(BdmvBinaryWriters.SetStreamCommand(audioStream: 1, pgStream: 1, pgDisplay: true));
+                    cmds.Add(BdmvBinaryWriters.CompareCommand(HdmvCompareOp.NotEqual, BdmvIgMenuEncoder.SubtitleEnabledGpr, 1));
+                    cmds.Add(BdmvBinaryWriters.SetStreamCommand(audioStream: 1, pgStream: 1, pgDisplay: false));
                 }
                 else
                 {
-                    objects.Add(
-                    [
-                        BdmvBinaryWriters.SetStreamCommand(audioStream: 1),
-                        BdmvBinaryWriters.PlayPlaylistCommand(i + 1),
-                        BdmvBinaryWriters.JumpTitleCommand(0),
-                    ]);
+                    cmds.Add(BdmvBinaryWriters.SetStreamCommand(audioStream: 1));
                 }
+                cmds.Add(options.MenuScenes && i == 0
+                    ? BdmvBinaryWriters.PlayPlaylistMarkCommand(1, BdmvIgMenuEncoder.ChapterMarkGpr)
+                    : BdmvBinaryWriters.PlayPlaylistCommand(i + 1));
+                cmds.Add(BdmvBinaryWriters.JumpTitleCommand(0));
+                objects.Add(cmds);
             }
         }
         else

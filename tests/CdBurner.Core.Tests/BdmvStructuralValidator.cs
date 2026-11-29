@@ -78,6 +78,8 @@ internal sealed class BdmvStructuralValidator
         public ushort PmtPid;
         public ushort PcrPid;
         public int PcrCount;
+        public long FirstPcrSpn = -1;
+        public long FirstPcr90k = -1;
         public long MaxAtcStep;
         public long FirstAtc;
     }
@@ -416,6 +418,11 @@ internal sealed class BdmvStructuralValidator
                         long pcr = b * 300 + (((data[t + 10] & 1) << 8) | data[t + 11]);
                         scan.PcrCount++;
                         pcrPid = (ushort)pid;
+                        if (scan.FirstPcrSpn < 0)
+                        {
+                            scan.FirstPcrSpn = i;
+                            scan.FirstPcr90k = b;
+                        }
                         Expect((pcr & AtcMask) == atc, $"{name}: PCR packet {i}: arrival time {atc} equals PCR {pcr & AtcMask}");
                     }
                 }
@@ -742,6 +749,58 @@ internal sealed class BdmvStructuralValidator
         {
             return;
         }
+
+        // BD-ROM stream & IG T-STD rules: every IG segment must arrive after the initial PCR and first EP_map IDR,
+        // and carry strictly ordered DTS/PTS timestamps across ICS, PDS, ODS, and END.
+        var firstEp = scan.VideoPictures.FirstOrDefault(v => v.RandomAccess);
+        Expect(scan.FirstPcrSpn >= 0 && firstEp != null, $"{name}: IG clip must contain PCR and at least one IDR entry point");
+        if (scan.FirstPcrSpn >= 0 && firstEp != null)
+        {
+            foreach (var seg in scan.Segments.Where(s => s.Type is 0x18 or 0x14 or 0x15 or 0x80))
+            {
+                Expect(seg.Spn > firstEp.Spn && seg.Spn > scan.FirstPcrSpn,
+                    $"{name}: IG segment 0x{seg.Type:X2} at SPN {seg.Spn} precedes first EP ({firstEp.Spn}) or first PCR ({scan.FirstPcrSpn})");
+            }
+        }
+
+        var pdsSeg = scan.Segments.FirstOrDefault(s => s.Type == 0x14);
+        var odsSegs = scan.Segments.Where(s => s.Type == 0x15).ToList();
+        var endSeg = scan.Segments.LastOrDefault(s => s.Type == 0x80);
+        Expect(icsSeg.Dts90k.HasValue && icsSeg.Dts90k.Value < icsSeg.Pts90k,
+            $"{name}: IG ICS requires DTS ({icsSeg.Dts90k}) < PTS ({icsSeg.Pts90k})");
+        Expect(pdsSeg != null && odsSegs.Count > 0 && endSeg != null,
+            $"{name}: IG display set requires PDS, at least one ODS, and END segments");
+        if (icsSeg.Dts90k is long icsDts && pdsSeg != null && odsSegs.Count > 0 && endSeg != null)
+        {
+            for (int k = 0; k < odsSegs.Count; k++)
+            {
+                var ods = odsSegs[k];
+                Expect(ods.Dts90k.HasValue && ods.Dts90k.Value < ods.Pts90k,
+                    $"{name}: IG ODS[{k}] requires DTS ({ods.Dts90k}) < PTS ({ods.Pts90k})");
+                if (k > 0 && ods.Dts90k.HasValue)
+                {
+                    Expect(ods.Dts90k.Value >= odsSegs[k - 1].Pts90k,
+                        $"{name}: IG ODS[{k}] DTS ({ods.Dts90k}) overlaps previous ODS PTS ({odsSegs[k - 1].Pts90k})");
+                }
+            }
+            if (odsSegs[0].Dts90k is long firstOdsDts)
+            {
+                Expect(pdsSeg.Pts90k >= icsDts && pdsSeg.Pts90k <= firstOdsDts,
+                    $"{name}: IG PDS PTS ({pdsSeg.Pts90k}) must lie in [ICS DTS {icsDts}, ODS[0] DTS {firstOdsDts}]");
+            }
+            Expect(odsSegs[^1].Pts90k <= icsSeg.Pts90k,
+                $"{name}: IG final ODS PTS ({odsSegs[^1].Pts90k}) exceeds ICS PTS ({icsSeg.Pts90k})");
+            Expect(endSeg.Pts90k == odsSegs[^1].Pts90k && endSeg.Pts90k <= icsSeg.Pts90k,
+                $"{name}: IG END PTS ({endSeg.Pts90k}) must equal final ODS PTS ({odsSegs[^1].Pts90k}) <= ICS PTS ({icsSeg.Pts90k})");
+        }
+        if (scan.VideoPictures.Count > 0)
+        {
+            long minVideoPts = scan.VideoPictures.Min(v => v.Pts90k);
+            long maxVideoPts = scan.VideoPictures.Max(v => v.Pts90k);
+            Expect(icsSeg.Pts90k >= minVideoPts && icsSeg.Pts90k <= maxVideoPts + 4_500,
+                $"{name}: IG ICS PTS ({icsSeg.Pts90k}) lies outside video PTS range [{minVideoPts}, {maxVideoPts}]");
+        }
+
         byte[] body = icsSeg.Body;
         Expect(body.Length >= 27, $"{name}: ICS body too short ({body.Length})");
         Expect(body.Length <= 65_519, $"{name}: ICS body {body.Length} exceeds single-segment PES limit 65,519");

@@ -189,10 +189,8 @@ public static class BdmvIgMenuEncoder
             // Title block in upper-left safe zone.
             using var titleFont = PickSerifOrSansFont(68f, FontStyle.Bold);
             using var subtitleFont = PickSansFont(24f, FontStyle.Bold);
-            using var footerFont = PickSansFont(18f, FontStyle.Regular);
             using var ivory = new SolidBrush(Color.FromArgb(245, 240, 230));
             using var gold = new SolidBrush(Color.FromArgb(218, 178, 96));
-            using var muted = new SolidBrush(Color.FromArgb(175, 180, 190));
             using var shadow = new SolidBrush(Color.FromArgb(180, 0, 0, 0));
 
             var titleRect = new RectangleF(136, 165, 1180, 220);
@@ -212,8 +210,6 @@ public static class BdmvIgMenuEncoder
                 using var rulePen = new Pen(Color.FromArgb(180, 218, 178, 96), 2f);
                 g.DrawLine(rulePen, 140, 310, 520, 310);
             }
-
-            g.DrawString("USE DIRECTIONAL KEYS & ENTER TO SELECT", footerFont, muted, new PointF(140, CanvasHeight - 115));
         }
 
         string? dir = Path.GetDirectoryName(outputPngPath);
@@ -303,11 +299,16 @@ public static class BdmvIgMenuEncoder
 
         var bogs = new List<BogArt>();
         var playObjs = AddButtonObjects("PLAY FILM");
-        var playCmds = new List<byte[]>
-        {
-            BdmvBinaryWriters.SetStreamCommand(audioStream: 1, pgStream: hasSubtitles ? 1 : null, pgDisplay: hasSubtitles ? false : null),
-            BdmvBinaryWriters.JumpTitleCommand(1),
-        };
+        var playCmds = hasSubtitles
+            ? new List<byte[]>
+            {
+                BdmvBinaryWriters.MoveCommand(SubtitleEnabledGpr, 0),
+                BdmvBinaryWriters.JumpTitleCommand(1),
+            }
+            : new List<byte[]>
+            {
+                BdmvBinaryWriters.JumpTitleCommand(1),
+            };
         var playBtn = new ButtonArt(
             Id: 1,
             X: btnX,
@@ -330,7 +331,7 @@ public static class BdmvIgMenuEncoder
             var subObjs = AddButtonObjects("PLAY WITH SUBTITLES");
             var subCmds = new List<byte[]>
             {
-                BdmvBinaryWriters.SetStreamCommand(audioStream: 1, pgStream: 1, pgDisplay: true),
+                BdmvBinaryWriters.MoveCommand(SubtitleEnabledGpr, 1),
                 BdmvBinaryWriters.JumpTitleCommand(1),
             };
             var subBtn = new ButtonArt(
@@ -823,20 +824,42 @@ public static class BdmvIgMenuEncoder
                 $"Blu-ray IG composition segment exceeds budget: {icsBody.Length:N0} bytes (limit {limits.MaxIcsBytes:N0} bytes).");
         }
 
+        static long DecodeTicks(int width, int height) =>
+            Math.Max(10L, (long)Math.Ceiling(90_000.0 * 8.0 * width * height / 128_000_000.0));
+
+        // BD-ROM Part 3 §9.14.2 IG T-STD schedule:
+        // DTS(ICS) == PTS(PDS) <= DTS(ODS_0) < PTS(ODS_0) <= ... <= PTS(ODS_last) == PTS(END) < PTS(ICS).
+        long decodeStart = dts90k > 0 ? dts90k : Math.Max(0, pts90k - 9_000);
+        long pdsPts = decodeStart;
+        long cursor = pdsPts;
+
         byte[] pdsBody = BuildMenuPaletteSegment();
         var segments = new List<PgsSegment>
         {
-            new(InteractiveCompositionSegment, pts90k, dts90k, icsBody),
-            new(PgsSubtitleEncoder.PaletteSegment, pts90k, 0, pdsBody),
+            new(InteractiveCompositionSegment, pts90k, decodeStart, icsBody),
+            new(PgsSubtitleEncoder.PaletteSegment, pdsPts, 0, pdsBody),
         };
         foreach (var obj in objects)
         {
-            foreach (byte[] odsBody in PgsSubtitleEncoder.ObjectBodies(obj.ObjectId, obj.Pixels, obj.Width, obj.Height))
+            var bodies = PgsSubtitleEncoder.ObjectBodies(obj.ObjectId, obj.Pixels, obj.Width, obj.Height).ToList();
+            long totalObjTicks = DecodeTicks(obj.Width, obj.Height);
+            long perFrag = Math.Max(10L, totalObjTicks / Math.Max(1, bodies.Count));
+            for (int f = 0; f < bodies.Count; f++)
             {
-                segments.Add(new PgsSegment(PgsSubtitleEncoder.ObjectSegment, pts90k, 0, odsBody));
+                long fragDts = cursor;
+                long fragTicks = f == bodies.Count - 1
+                    ? Math.Max(10L, totalObjTicks - perFrag * f)
+                    : perFrag;
+                long fragPts = fragDts + fragTicks;
+                segments.Add(new PgsSegment(PgsSubtitleEncoder.ObjectSegment, fragPts, fragDts, bodies[f]));
+                cursor = fragPts;
             }
         }
-        segments.Add(new PgsSegment(PgsSubtitleEncoder.EndSegment, pts90k, 0, Array.Empty<byte>()));
+        long endPts = cursor;
+        const long compositionMargin = 450;
+        long icsPts = Math.Max(pts90k, endPts + compositionMargin);
+        segments[0] = segments[0] with { Pts90k = icsPts, Dts90k = decodeStart };
+        segments.Add(new PgsSegment(PgsSubtitleEncoder.EndSegment, endPts, 0, Array.Empty<byte>()));
 
         int codedBytes = 0;
         foreach (var seg in segments)
@@ -856,7 +879,7 @@ public static class BdmvIgMenuEncoder
             IcsBytes: icsBody.Length,
             CodedDataBytes: codedBytes,
             DecodedBitmapBytes: decodedBytes);
-        return [new PgsDisplaySet(pts90k, segments)];
+        return [new PgsDisplaySet(icsPts, segments)];
     }
 
     // Palette indexes used for menu buttons (0 = transparent, 1..6 = opaque/translucent studio tones).

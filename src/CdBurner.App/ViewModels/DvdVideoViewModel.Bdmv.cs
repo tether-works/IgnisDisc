@@ -52,10 +52,10 @@ public partial class DvdVideoViewModel
     private BdmvAudioCodec _bdmvAudioCodec = BdmvAudioCodec.Ac3;
     private int _bdmvAudioChannels = 2;
     private int _bdmvVideoBitrateKbps = 15000;
-    private bool _bdmvFitToDisc;
+    private bool _bdmvFitToDisc = true;
     private bool _bdmvUseSourceChapters = true;
     private bool _bdmvImportEmbeddedSubtitles = true;
-    private bool _bdmvCreateMenu;
+    private bool _bdmvCreateMenu = true;
     private bool _bdmvMenuScenes;
     private string _bdmvMenuTitle = string.Empty;
     private string _bdmvMenuSubtitle = string.Empty;

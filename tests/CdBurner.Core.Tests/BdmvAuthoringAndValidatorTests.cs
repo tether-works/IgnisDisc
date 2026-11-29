@@ -590,6 +590,56 @@ public sealed class BdmvAuthoringAndValidatorTests : IDisposable
     }
 
     [Fact]
+    public async Task RealFfmpegMenuOutput_PlacesIgAfterInitialPcrAndEpMap_WhenAnEncoderIsInstalled()
+    {
+        string? ffmpeg = Environment.GetEnvironmentVariable("IGNISDISC_TEST_FFMPEG") ?? FfmpegLocator.FindFfmpegExecutable();
+        if (ffmpeg == null || !File.Exists(ffmpeg))
+        {
+            return;
+        }
+        var runner = new ProcessToolRunner();
+        var listing = new List<string>();
+        if (await runner.RunAsync(ffmpeg, ["-hide_banner", "-encoders"], _dir, listing.Add, CancellationToken.None) != 0
+            || !listing.Any(l => l.Contains("libx264")) || !listing.Any(l => l.Contains(" ac3 ")))
+        {
+            return;
+        }
+
+        string movie = Path.Combine(_dir, "real_menu_src.mp4");
+        int code = await runner.RunAsync(ffmpeg,
+            ["-hide_banner", "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24000/1001:duration=3", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=3",
+             "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "ac3", "-shortest", movie],
+            _dir, null, CancellationToken.None);
+        Assert.Equal(0, code);
+
+        string srt = Path.Combine(_dir, "real_menu.srt");
+        File.WriteAllText(srt, "1\n00:00:01,000 --> 00:00:02,000\nReal menu subtitle\n");
+        var options = new BdmvAuthoringOptions
+        {
+            CustomFfmpegPath = ffmpeg,
+            VideoBitrateKbps = 4000,
+            MaxVideoBitrateKbps = 8000,
+            CreateMenu = true,
+            MenuScenes = true,
+            MenuTitle = "REAL MENU CHECK",
+            UseSourceChapters = true,
+        };
+        options.Subtitles.Add(new BdmvSubtitleSpec(srt, "eng"));
+
+        string root = Path.Combine(_dir, "real-menu-out");
+        var result = await new BdmvAuthoringService().AuthorAsync([movie], root, options);
+        Assert.True(result.Success, result.ErrorMessage);
+
+        var validation = BdmvStructuralValidator.Validate(ReadTree(root), avchd: false);
+        Assert.True(validation.Errors.Count == 0, string.Join(Environment.NewLine, validation.Errors));
+        var menuScan = validation.Scans["00000"];
+        long firstEpSpn = menuScan.VideoPictures.First(v => v.RandomAccess).Spn;
+        Assert.True(firstEpSpn >= 2);
+        Assert.True(menuScan.FirstPcrSpn >= 2);
+        Assert.All(menuScan.Segments, s => Assert.True(s.Spn > firstEpSpn && s.Spn > menuScan.FirstPcrSpn));
+    }
+
+    [Fact]
     public void FirstVideoPts_IsReadFromTheStreamAndThePositionIsRestored()
     {
         using var ts = new MemoryStream(SyntheticTransportStream.Create(10));
@@ -1004,8 +1054,32 @@ public sealed class BdmvAuthoringAndValidatorTests : IDisposable
 
         var validation = BdmvStructuralValidator.Validate(tree, avchd: false);
         Assert.True(validation.Errors.Count == 0, string.Join(Environment.NewLine, validation.Errors));
-        Assert.Contains(validation.Scans["00000"].Segments, s => s.Type == 0x18);
-        Assert.Equal(0x91, validation.Scans["00000"].PmtStreams[0x1400]);
+        var menuScan = validation.Scans["00000"];
+        Assert.Contains(menuScan.Segments, s => s.Type == 0x18);
+        Assert.Equal(0x91, menuScan.PmtStreams[0x1400]);
+
+        // Verify IG packets arrive after first PCR & first IDR EP, and carry strictly ordered T-STD timestamps.
+        long firstEpSpn = menuScan.VideoPictures.First(v => v.RandomAccess).Spn;
+        Assert.True(menuScan.FirstPcrSpn >= 0);
+        Assert.All(menuScan.Segments, s => Assert.True(s.Spn > firstEpSpn && s.Spn > menuScan.FirstPcrSpn));
+        var icsSeg = menuScan.Segments.Single(s => s.Type == 0x18);
+        var pdsSeg = menuScan.Segments.Single(s => s.Type == 0x14);
+        var odsSegs = menuScan.Segments.Where(s => s.Type == 0x15).ToList();
+        var endSeg = menuScan.Segments.Single(s => s.Type == 0x80);
+        Assert.NotNull(icsSeg.Dts90k);
+        Assert.True(icsSeg.Dts90k < pdsSeg.Pts90k + 1 && pdsSeg.Pts90k <= odsSegs[0].Dts90k);
+        Assert.All(odsSegs, o => Assert.True(o.Dts90k.HasValue && o.Dts90k.Value < o.Pts90k));
+        Assert.Equal(odsSegs[^1].Pts90k, endSeg.Pts90k);
+        Assert.True(endSeg.Pts90k < icsSeg.Pts90k);
+
+        // Verify 1-page menu buttons persist subtitle state via GPR[1] and MovieObject 1 applies it conditionally.
+        var page0Btns = validation.IgCompositions["00000"].Pages[0].Bogs.SelectMany(b => b.Buttons).ToList();
+        Assert.Equal(["MOVE", "JUMP_TITLE"], page0Btns.Single(b => b.Id == 1).Commands.Select(c => c.Kind).ToArray());
+        Assert.Equal(0u, page0Btns.Single(b => b.Id == 1).Commands[0].Src);
+        Assert.Equal(["MOVE", "JUMP_TITLE"], page0Btns.Single(b => b.Id == 2).Commands.Select(c => c.Kind).ToArray());
+        Assert.Equal(1u, page0Btns.Single(b => b.Id == 2).Commands[0].Src);
+        Assert.Equal(["CMP_EQ", "SET_STREAM", "CMP_NE", "SET_STREAM", "PLAY_PL", "JUMP_TITLE"],
+            validation.MovieObjectCommands[1].Select(c => c.Kind).ToArray());
 
         // Verify source chapters landed in 00001.mpls (0s + 2s mark).
         byte[] mpls1 = tree["BDMV/PLAYLIST/00001.mpls"];

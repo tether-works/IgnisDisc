@@ -110,9 +110,15 @@ public sealed class BdmvViewVisualTreeTests : IDisposable
                 Layout(view, 1280, 760);
                 Assert.True(vm.IsBluRayMode);
 
-                // 1. Scene-selection chapter pages checkbox is hidden/disabled until Create Top Menu is enabled.
+                // 1. Create Top Menu and Fit-to-disc default ON (matching DVD-Video); toggling hides/disables scene-selection and fit readout.
                 var createMenuCheck = FindByAutomationName<CheckBox>(view, "Create Blu-ray Top Menu");
                 var scenesCheck = FindByAutomationName<CheckBox>(view, "Include scene-selection chapter pages");
+                Assert.Equal(true, createMenuCheck.IsChecked);
+                Assert.True(IsEffectivelyVisible(scenesCheck));
+                Assert.True(scenesCheck.IsEnabled);
+
+                createMenuCheck.IsChecked = false;
+                Layout(view, 1280, 760);
                 Assert.False(IsEffectivelyVisible(scenesCheck));
                 Assert.False(scenesCheck.IsEnabled);
 
@@ -131,6 +137,11 @@ public sealed class BdmvViewVisualTreeTests : IDisposable
                 var capacityCombo = FindByAutomationName<ComboBox>(view, "Blu-ray disc capacity");
                 var fitReadout = FindByAutomationName<TextBlock>(view, "Blu-ray fit-to-disc readout");
                 Assert.Equal("BdmvFitSummary", AutomationProperties.GetAutomationId(fitReadout));
+                Assert.Equal(true, fitCheck.IsChecked);
+                Assert.True(IsEffectivelyVisible(fitReadout));
+
+                fitCheck.IsChecked = false;
+                Layout(view, 1280, 760);
                 Assert.False(IsEffectivelyVisible(fitReadout));
 
                 fitCheck.IsChecked = true;

@@ -353,6 +353,8 @@ public sealed class BdmvCliAndViewModelTests : IDisposable
         vm.SelectedAuthoringMode = DvdVideoViewModel.BluRayModeName;
         Assert.True(vm.IsBluRayMode);
         Assert.False(vm.IsDvdMode);
+        Assert.True(vm.BdmvCreateMenu); // matches DVD-Video's AutoCreatePlayMenu = true default
+        Assert.True(vm.BdmvFitToDisc);  // matches DVD-Video's FitToDisc = true default
         Assert.False(vm.BuildBdmvImageCommand.CanExecute(null));   // still no movie
 
         vm.VolumeLabel = "UI_BD";
@@ -391,6 +393,7 @@ public sealed class BdmvCliAndViewModelTests : IDisposable
                 Task.FromResult(new SubtitleGenerationResult(true, made, 1, TimeSpan.Zero, null, false, "test", null)),
         };
         vm.SelectedAuthoringMode = DvdVideoViewModel.BluRayModeName;
+        vm.BdmvCreateMenu = false;
         vm.BdmvTarget = BdmvDiscTarget.Avchd;
         Assert.Equal(BdmvVideoFormat.Hd1080i, vm.BdmvVideoFormat);   // AVCHD defaults to interlaced HD
         vm.BdmvAudioCodec = BdmvAudioCodec.Lpcm;
@@ -660,9 +663,11 @@ public sealed class BdmvCliAndViewModelTests : IDisposable
         Assert.Equal(0x0250, udf.Revision);
         Assert.Contains("/BDMV/index.bdmv", udf.Files.Keys);
         Assert.Contains("/BDMV/STREAM/00000.m2ts", udf.Files.Keys);
+        Assert.Contains("/BDMV/STREAM/00001.m2ts", udf.Files.Keys);
         Assert.Contains("/CERTIFICATE/id.bdmv", udf.Files.Keys);
         var validation = BdmvStructuralValidator.Validate(udf.Files.ToDictionary(kv => kv.Key.TrimStart('/'), kv => kv.Value), avchd: false);
         Assert.True(validation.Errors.Count == 0, string.Join(Environment.NewLine, validation.Errors));
+        Assert.True(validation.IgCompositions.ContainsKey("00000"));
     }
 
     [Fact]
@@ -680,6 +685,8 @@ public sealed class BdmvCliAndViewModelTests : IDisposable
         };
         vm.SelectedAuthoringMode = DvdVideoViewModel.BluRayModeName;
         vm.SourceMediaFiles.Add(Movie("feature.mp4"));
+        await vm.BdmvFitEstimateTask;
+        runner.Calls.Clear();
 
         var result = await vm.BurnBdmvDiscAsync("VDRV-01");
 
