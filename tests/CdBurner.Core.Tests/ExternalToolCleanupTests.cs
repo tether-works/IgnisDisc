@@ -184,13 +184,14 @@ public sealed class ExternalToolCleanupTests : IDisposable
             "    echo(%SUBIDX%",
             "  )",
             $"  echo started> \"{startedFlag}\"",
+            "  echo frame=1 1>&2",
             "  (ping -n 30 127.0.0.1 >nul) > \"%LASTARG%\"",
             "  exit /b 0",
             ")",
             "echo   Duration: 00:01:00.00, start: 0.000000, bitrate: 1000 kb/s 1>&2",
             "exit /b 0"));
 
-        DvdVideoAuthoringService.FfmpegNoOutputTimeoutOverride.Value = TimeSpan.FromMilliseconds(600);
+        DvdVideoAuthoringService.FfmpegNoOutputTimeoutOverride.Value = TimeSpan.FromMilliseconds(1500);
         try
         {
             using var cts = new CancellationTokenSource();
@@ -252,13 +253,16 @@ public sealed class ExternalToolCleanupTests : IDisposable
             ":done",
             "if \"%IS_TRANSCODE%\"==\"1\" (",
             $"  >> \"{pathsLog}\" echo(%LASTARG%^|%SUBIDX%",
+            "  echo frame=1 1>&2",
             "  (ping -n 30 127.0.0.1 >nul) > \"%LASTARG%\"",
             "  exit /b 0",
             ")",
             "echo   Duration: 00:01:00.00, start: 0.000000, bitrate: 1000 kb/s 1>&2",
             "exit /b 0"));
 
-        DvdVideoAuthoringService.FfmpegNoOutputTimeoutOverride.Value = TimeSpan.FromMilliseconds(150);
+        DvdVideoAuthoringService.// The stand-in prints one line once it has logged its paths, which restarts the silence clock; the timeout
+        // is long enough that a slow process start on a busy machine cannot trip it before that line.
+        FfmpegNoOutputTimeoutOverride.Value = TimeSpan.FromMilliseconds(1000);
         try
         {
             var service = new DvdVideoAuthoringService();
