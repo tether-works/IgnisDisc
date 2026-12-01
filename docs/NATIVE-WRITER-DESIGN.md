@@ -399,6 +399,15 @@ does unless `VirtualMmcDrive.OverburnLimitSectors` allows it); that refusal is r
 Poll `READ BUFFER CAPACITY` (0x5C) while writing to show the drive buffer and keep the host-side queue full. Turn on
 BURN-Free / buffer-underrun protection (BUFE bit in page 0x05) when the drive supports it.
 
+The host-side queue is a read-ahead (`SectorReadAhead`, 16 MiB): a background thread decodes the audio, or reads the
+image, into it while the drive writes, so a slow source (MP3 decoding, a network share) does not hold up the next
+WRITE. Its fill level is the host buffer in the burn graph, as Windows' system buffer is for the Windows writer. Only
+that thread reads the source, and notes it makes go into the log from the writing thread, because the command log is
+not thread-safe. The CD-Text lead-in (built in memory) and a mixed-mode CD's data track (read between WRITEs) report
+no host buffer. Before 2026-11-30 the writers read four WRITEs at a time between commands and reported that buffer
+draining, which the graph, keeping each interval's lowest value, drew as 0 % for a whole burn (seen on a Lite-On
+iHAS124 audio burn that was fine: drive buffer 98-99 %, every sample read back identical).
+
 ## Errors
 
 | Sense | Meaning | Action |

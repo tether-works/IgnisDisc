@@ -290,6 +290,13 @@ public sealed class VirtualMmcDrive : IScsiTransport
     /// <summary>The timeout the host gave each WRITE, in order.</summary>
     public List<TimeSpan> WriteTimeouts { get; } = new();
 
+    /// <summary>
+    /// How long each WRITE takes, as a real drive does once its buffer is full (the Lite-On iHAS124 took 22.4 ms per
+    /// 27-sector audio WRITE at 16x, 2026-11-30). Zero (the default): writes return at once, so the host is never
+    /// ahead of the drive and a host read-ahead stays near empty.
+    /// </summary>
+    public TimeSpan WriteDelay { get; set; }
+
     /// <summary>MODE SELECT stores the page with the Test Write bit cleared, so the read-back shows it off.</summary>
     public bool DropsTestWriteBit { get; set; }
 
@@ -1775,6 +1782,10 @@ public sealed class VirtualMmcDrive : IScsiTransport
         if (cdb[0] == MmcCommandBuilder.OpCodeWrite12 && RejectsWrite12)
         {
             return Sense(0x05, 0x20, 0x00);
+        }
+        if (WriteDelay > TimeSpan.Zero)
+        {
+            Thread.Sleep(WriteDelay);
         }
         WriteCommandCount++;
         if (_cue == null && IsOverwritable)

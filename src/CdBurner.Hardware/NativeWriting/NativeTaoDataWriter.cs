@@ -483,80 +483,98 @@ public sealed partial class NativeTaoDataWriter
         byte[]? lastSectorOverride = null, bool streamingWrite = false)
     {
         int minimum = minimumSectorsPerWrite ?? sectorsPerWrite;
-        int hostCapacityBytes = Math.Max(sectorsPerWrite, sectorsPerWrite * 4) * SectorSize;
-        byte[] buffer = new byte[hostCapacityBytes];
-        int bufferedStart = 0;
-        int bufferedCount = 0;
-        long remainingImage = request.ImageBytes - imageBytesAlreadyWritten;
+        var source = new TrackSectorSource(request.Image,
+            Math.Min(request.ImageBytes - imageBytesAlreadyWritten, (long)trackSectors * SectorSize), trackSectors,
+            lastSectorOverride);
+
+        // The image is read on a background thread into a read-ahead queue while the drive writes; its fill level is
+        // the host buffer in the burn graph. Sectors taken from it wait in `pending` until a WRITE accepts them, so a
+        // WRITE the adapter refuses as too large is sent again in halves from the same data.
+        byte[] pending = new byte[sectorsPerWrite * SectorSize];
+        int pendingStart = 0;
+        int pendingCount = 0;
         int lba = startLba;
         int end = startLba + trackSectors;
+        using var readAhead = new SectorReadAhead(source.Read, SectorSize,
+            SectorReadAhead.CapacityFor(SectorSize, sectorsPerWrite), "IgnisDisc image read-ahead");
+        readAhead.Start();
         while (lba < end)
         {
             Check(ct, state);
 
-            int sectorsLeftInTrack = end - lba;
-            long maxTrackImageBytes = Math.Min(remainingImage, (long)sectorsLeftInTrack * SectorSize);
-            int availableBytes = bufferedCount - bufferedStart;
-            if (availableBytes < sectorsPerWrite * SectorSize && availableBytes < maxTrackImageBytes)
+            if (pendingCount == 0)
             {
-                if (bufferedStart > 0 && availableBytes > 0)
+                try
                 {
-                    Buffer.BlockCopy(buffer, bufferedStart, buffer, 0, availableBytes);
+                    pendingCount = readAhead.Take(pending, Math.Min(sectorsPerWrite, end - lba), _note, ct);
                 }
-                bufferedStart = 0;
-                bufferedCount = availableBytes;
-
-                int room = hostCapacityBytes - bufferedCount;
-                long needed = maxTrackImageBytes - bufferedCount;
-                int toRead = (int)Math.Min(room, Math.Max(0, needed));
-                if (toRead > 0)
+                catch (OperationCanceledException)
                 {
-                    try
-                    {
-                        ReadExactly(request.Image, buffer.AsSpan(bufferedCount, toRead));
-                    }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or EndOfStreamException)
-                    {
-                        throw Stop($"Could not read the image at sector {lba - startLba}: {ex.Message}");
-                    }
-                    bufferedCount += toRead;
+                    Check(ct, state);
+                    throw;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    throw Stop($"Could not read the image at sector {source.SectorsProduced}: {ex.Message}");
+                }
+                pendingStart = 0;
+                if (pendingCount == 0)
+                {
+                    throw Stop($"Internal error: the image reader ended at LBA {lba}, before the end of the track at {end}.");
                 }
             }
 
-            int n = Math.Min(sectorsPerWrite, end - lba);
-            int bytes = n * SectorSize;
-            availableBytes = bufferedCount - bufferedStart;
-            int fromBuffer = Math.Min(bytes, availableBytes);
-            if (fromBuffer < bytes)
-            {
-                if (bufferedStart > 0 && fromBuffer > 0)
-                {
-                    Buffer.BlockCopy(buffer, bufferedStart, buffer, 0, fromBuffer);
-                }
-                bufferedStart = 0;
-                bufferedCount = fromBuffer;
-                Array.Clear(buffer, fromBuffer, bytes - fromBuffer);
-                if (lastSectorOverride != null && lba + n == end)
-                {
-                    lastSectorOverride.AsSpan(0, SectorSize).CopyTo(buffer.AsSpan((n - 1) * SectorSize, SectorSize));
-                }
-            }
-
-            if (!WriteBlocks(lba, (ushort)n, buffer.AsSpan(bufferedStart, bytes), state, canShrink: sectorsPerWrite > minimum, first: lba == startLba, ct, streamingWrite))
+            int n = Math.Min(sectorsPerWrite, pendingCount);
+            if (!WriteBlocks(lba, (ushort)n, pending.AsSpan(pendingStart * SectorSize, n * SectorSize), state,
+                    canShrink: sectorsPerWrite > minimum, first: lba == startLba, ct, streamingWrite))
             {
                 sectorsPerWrite = Math.Max(minimum, sectorsPerWrite / 2);
                 _note($"The adapter refused {n} sectors in one WRITE; sending {sectorsPerWrite} per WRITE from LBA {lba}.");
                 continue;
             }
 
-            bufferedStart += fromBuffer;
-            remainingImage -= fromBuffer;
+            pendingStart += n;
+            pendingCount -= n;
             lba += n;
             state.SectorsSent += n;
-            double hostFillPct = hostCapacityBytes > 0
-                ? Math.Clamp(100.0 * (bufferedCount - bufferedStart) / hostCapacityBytes, 0.0, 100.0)
-                : 0.0;
-            reporter.Report(state.SectorsSent, "Writing data", hostFillPct);
+            reporter.Report(state.SectorsSent, "Writing data", readAhead.FillPercent);
+        }
+    }
+
+    /// <summary>
+    /// The sectors of one track, in order, for <see cref="SectorReadAhead"/>: the image's bytes (no more than
+    /// <c>imageBytes</c>, so a DVD-R DL track's second part finds the stream where the first part left it), zeros after
+    /// the image, and <c>lastSectorOverride</c> as the track's last sector when the image does not fill that sector.
+    /// Exactly <c>trackSectors</c> sectors, then the end. Used on the read-ahead thread only.
+    /// </summary>
+    private sealed class TrackSectorSource(Stream image, long imageBytes, int trackSectors, byte[]? lastSectorOverride)
+    {
+        private long _imageLeft = Math.Max(0, imageBytes);
+
+        /// <summary>Sectors handed out so far; after a read error, the index of the sector that failed.</summary>
+        public int SectorsProduced { get; private set; }
+
+        public bool Read(Span<byte> sector)
+        {
+            if (SectorsProduced == trackSectors)
+            {
+                return false;
+            }
+
+            int fromImage = (int)Math.Min(_imageLeft, sector.Length);
+            if (fromImage > 0)
+            {
+                ReadExactly(image, sector[..fromImage]);
+                _imageLeft -= fromImage;
+            }
+            sector[fromImage..].Clear();
+
+            if (lastSectorOverride != null && SectorsProduced == trackSectors - 1 && fromImage < sector.Length)
+            {
+                lastSectorOverride.AsSpan(0, sector.Length).CopyTo(sector);
+            }
+            SectorsProduced++;
+            return true;
         }
     }
 

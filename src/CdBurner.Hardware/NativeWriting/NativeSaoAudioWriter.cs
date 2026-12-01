@@ -465,8 +465,8 @@ public sealed class NativeSaoAudioWriter
             WriteChunkWithShrink(startLba + written, n, CdTextLeadInEncoder.SubChannelBytesPerSector, ref perWrite, buffer.AsSpan(0, n * 96), state, ct);
             written += n;
             state.LeadInSectors = written;
-            double hostFillPct = count > 0 ? Math.Clamp(100.0 * (count - written) / count, 0.0, 100.0) : 0.0;
-            reporter.Report(written, "Writing the CD-Text lead-in", hostFillPct);
+            // The lead-in is built in memory, so there is no host read-ahead to report.
+            reporter.Report(written, "Writing the CD-Text lead-in");
         }
     }
 
@@ -483,61 +483,47 @@ public sealed class NativeSaoAudioWriter
         }
 
         int perWrite = AudioSectorsPerWrite;
-        int hostCapacitySectors = perWrite * 4;
-        byte[] buffer = new byte[hostCapacitySectors * sectorSize];
-        int bufferedStart = 0;
-        int bufferedCount = 0;
+        byte[] sendBuffer = new byte[perWrite * sectorSize];
         int chunkLba = layout.AudioStartLba; // -150, or right after a mixed-mode CD's data track
-        bool sourceEnded = false;
 
-        using var source = new ProgramAreaReader(layout, request.OpenTrackAudio, _note, request.ShiftSamples);
-        while (true)
+        // The audio is decoded on a background thread into a read-ahead queue while the drive writes; its fill level
+        // is the host buffer in the burn graph. Notes the reader makes on that thread reach the log through the queue.
+        SectorReadAhead? readAhead = null;
+        using var source = new ProgramAreaReader(layout, request.OpenTrackAudio,
+            message => { if (readAhead != null) readAhead.PostNote(message); else _note(message); },
+            request.ShiftSamples);
+        using (readAhead = new SectorReadAhead(source.ReadSector, sectorSize,
+            SectorReadAhead.CapacityFor(sectorSize, perWrite), "IgnisDisc audio read-ahead"))
         {
-            if (!sourceEnded && bufferedCount - bufferedStart < perWrite)
+            readAhead.Start();
+            while (true)
             {
-                int remaining = bufferedCount - bufferedStart;
-                if (bufferedStart > 0 && remaining > 0)
+                Check(ct, state);
+                int sendCount;
+                try
                 {
-                    Buffer.BlockCopy(buffer, bufferedStart * sectorSize, buffer, 0, remaining * sectorSize);
+                    sendCount = readAhead.Take(sendBuffer, perWrite, _note, ct);
                 }
-                bufferedStart = 0;
-                bufferedCount = remaining;
-
-                while (bufferedCount < hostCapacitySectors)
+                catch (OperationCanceledException)
                 {
-                    bool more;
-                    try
-                    {
-                        more = source.ReadSector(buffer.AsSpan(bufferedCount * sectorSize, sectorSize));
-                    }
-                    catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
-                    {
-                        throw Stop($"Could not read the audio for track {source.CurrentTrackNumber}: {ex.Message}");
-                    }
-                    if (!more)
-                    {
-                        sourceEnded = true;
-                        break;
-                    }
-                    bufferedCount++;
+                    Check(ct, state);
+                    throw;
                 }
-            }
+                catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+                {
+                    throw Stop($"Could not read the audio for track {source.CurrentTrackNumber}: {ex.Message}");
+                }
+                if (sendCount == 0)
+                {
+                    break;
+                }
 
-            int available = bufferedCount - bufferedStart;
-            if (available == 0)
-            {
-                break;
+                WriteChunkWithShrink(chunkLba, sendCount, sectorSize, ref perWrite,
+                    sendBuffer.AsSpan(0, sendCount * sectorSize), state, ct);
+                state.AudioSectors += sendCount;
+                reporter.Report(doneBefore + state.DataSectors + state.AudioSectors, "Writing audio", readAhead.FillPercent);
+                chunkLba += sendCount;
             }
-
-            Check(ct, state);
-            int sendCount = Math.Min(perWrite, available);
-            WriteChunkWithShrink(chunkLba, sendCount, sectorSize, ref perWrite,
-                buffer.AsSpan(bufferedStart * sectorSize, sendCount * sectorSize), state, ct);
-            bufferedStart += sendCount;
-            state.AudioSectors += sendCount;
-            double hostFillPct = Math.Clamp(100.0 * (bufferedCount - bufferedStart) / hostCapacitySectors, 0.0, 100.0);
-            reporter.Report(doneBefore + state.DataSectors + state.AudioSectors, "Writing audio", hostFillPct);
-            chunkLba += sendCount;
         }
 
         if (chunkLba != layout.LeadOutLba)
@@ -613,8 +599,8 @@ public sealed class NativeSaoAudioWriter
 
                 WriteChunkWithShrink(lba, count, sectorSize, ref perWrite, chunk, state, ct);
                 state.DataSectors += count;
-                double hostFillPct = imageEnded ? 0.0 : Math.Clamp(100.0 * (track.EndLba - lba - count) / Math.Max(1, track.EndLba - track.PreGapLba), 0.0, 100.0);
-                reporter.Report(doneBefore + state.DataSectors, "Writing the data track", hostFillPct);
+                // Read chunk by chunk between WRITEs (a mixed-mode data track is small), so no host read-ahead to report.
+                reporter.Report(doneBefore + state.DataSectors, "Writing the data track");
                 lba += count;
             }
         }

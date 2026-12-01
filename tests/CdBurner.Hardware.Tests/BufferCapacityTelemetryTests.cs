@@ -215,6 +215,86 @@ public sealed class BufferCapacityTelemetryTests : IDisposable
         Assert.All(snapshotsUnsupported.Where(s => s.CurrentActionDescription == "Writing audio"), s => Assert.Null(s.DeviceBufferFillPercent));
     }
 
+    /// <summary>
+    /// The host buffer must describe data really waiting to be written. Upper bound, always true: it can never hold more
+    /// than is left to write. Lower bound: with the drive slower than the source (as on real hardware), the read-ahead
+    /// runs ahead, so on average it holds at least half of what it could. Before 2026-11-30 the native writers reported
+    /// a 4-WRITE staging buffer draining 75/50/25/0 % and the graph, keeping each bucket's minimum, showed 0 % for a
+    /// whole healthy burn on a Lite-On iHAS124: those values break the upper bound, and a line stuck at 0 the lower.
+    /// </summary>
+    private static void AssertHostBufferTracksQueuedData(IEnumerable<BurnProgressSnapshot> writing, int capacitySectors)
+    {
+        var points = writing.ToList();
+        Assert.True(points.Count >= 20, $"Too few progress reports to judge: {points.Count}.");
+        double sumReported = 0, sumPossible = 0;
+        foreach (var s in points)
+        {
+            double reported = Assert.IsType<double>(s.HostBufferFillPercent);
+            double possible = 100.0 * Math.Min(capacitySectors, s.TotalLba - s.CurrentLba) / capacitySectors;
+            Assert.True(reported <= possible + 1e-9,
+                $"Host buffer {reported:F2} % at {s.CurrentLba}/{s.TotalLba} is more than the {possible:F2} % left to write.");
+            sumReported += reported;
+            sumPossible += possible;
+        }
+        Assert.True(sumReported >= 0.5 * sumPossible,
+            $"Host buffer averaged {sumReported / points.Count:F2} %, under half of the {sumPossible / points.Count:F2} % it could hold.");
+    }
+
+    [Fact]
+    public void NativeTaoDataWriter_HostBuffer_IsTheReadAheadOfImageDataLeftToWrite()
+    {
+        byte[] image = new byte[1200 * NativeTaoDataWriter.SectorSize];
+        new Random(11).NextBytes(image);
+        var drive = new VirtualMmcDrive { Profile = NativeSaoAudioWriter.ProfileCdR, WriteDelay = TimeSpan.FromMilliseconds(2) };
+        var snapshots = new List<BurnProgressSnapshot>();
+
+        var result = new NativeTaoDataWriter(drive).Write(
+            new NativeDataWriteRequest(new MemoryStream(image), 0, image.Length, TestWrite: false),
+            new SyncProgress(snapshots.Add));
+
+        Assert.True(result.Success, result.Message);
+        AssertHostBufferTracksQueuedData(
+            snapshots.Where(s => s.CurrentActionDescription == "Writing data" && s.CurrentLba < s.TotalLba),
+            SectorReadAhead.CapacityFor(NativeTaoDataWriter.SectorSize, NativeTaoDataWriter.SectorsPerWrite));
+    }
+
+    [Fact]
+    public async Task NativeAudioBurnEngine_HostBuffer_IsTheReadAheadOfAudioLeftToWrite()
+    {
+        byte[] pcm = new byte[1500 * OpticalConstants.RawSectorSize];
+        new Random(13).NextBytes(pcm);
+        string wavPath = Path.Combine(_tempDir, "readahead.wav");
+        WavFileCodec.WriteWavFile(wavPath, pcm);
+        var track = new AudioTrackSource
+        {
+            TrackNumber = 1,
+            FilePath = wavPath,
+            Title = "Read-ahead",
+            Performer = "Artist",
+            TotalPcmBytes = pcm.Length,
+            PcmStreamFactory = () => WavFileCodec.OpenRedBookPcmStream(wavPath)
+        };
+
+        using var recorder = new VirtualDiscRecorder();
+        using var medium = VirtualDiscMedium.CreateBlankCdR700();
+        recorder.InsertMedia(medium);
+        var snapshots = new List<BurnProgressSnapshot>();
+        var engine = new NativeAudioBurnEngine(Path.Combine(_tempDir, "logs-readahead"))
+        {
+            ConfigureVirtualDrive = d => d.WriteDelay = TimeSpan.FromMilliseconds(2)
+        };
+
+        var burn = await engine.BurnAudioTracksAsync(recorder, [track], new AudioBurnOptions { UseDiscAtOnce = true },
+            new SyncProgress(snapshots.Add), CancellationToken.None);
+
+        Assert.True(burn.Success, burn.ErrorMessage); // includes the read-back check: every sample in order
+        AssertHostBufferTracksQueuedData(
+            snapshots.Where(s => s.CurrentActionDescription == "Writing audio" && s.CurrentLba < s.TotalLba),
+            SectorReadAhead.CapacityFor(ProgramAreaReader.SectorSize, NativeSaoAudioWriter.AudioSectorsPerWrite));
+        Assert.All(snapshots.Where(s => s.CurrentActionDescription == "Writing the CD-Text lead-in"),
+            s => Assert.Null(s.HostBufferFillPercent)); // built in memory: nothing to report, not a made-up value
+    }
+
     private sealed class SyncProgress(Action<BurnProgressSnapshot> report) : IProgress<BurnProgressSnapshot>
     {
         public void Report(BurnProgressSnapshot value) => report(value);
