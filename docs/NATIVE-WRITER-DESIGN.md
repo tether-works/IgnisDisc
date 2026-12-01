@@ -265,7 +265,7 @@ speed in kB over 1,000 ms), then `SET CD SPEED` if the drive refuses that.
   2,048 in its type parameter, whether it accepts DCRT, how long it stays "format in progress", and whether its
   2/04/04 answers carry the progress bytes. Both: no test write, same leave-to-replace rule. The size is the format
   capacity; the track size is used only when the drive reports no format information.
-- *Blu-ray* (built 2026-11-11; single-layer BD-RE run on real hardware 2026-11-26, BD-R and multi-layer discs simulator only; `NativeTaoDataWriter.BluRay.cs`). Both need the BD Write feature
+- *Blu-ray* (built 2026-11-11; single-layer BD-RE run on real hardware 2026-11-26 and a single-layer BD-R SRM 2026-11-28, M-DISC BD-R and multi-layer discs simulator only; `NativeTaoDataWriter.BluRay.cs`). Both need the BD Write feature
   (0x0041) current: a drive that only reads Blu-ray still reports the disc's profile. BD-R in sequential recording
   mode (profile 41h) goes the DVD+R way (cookbook: "very similar to DVD+R"): no mode page, no test write (MMC has
   none for Blu-ray), the image padded to whole 64 KiB clusters, `WRITE (10)` from the next writable address,
