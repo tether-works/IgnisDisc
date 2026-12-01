@@ -239,7 +239,7 @@
           <p class="feature-detail-status">PHYSICAL <span class="badge-warn">[ PARTIAL ]</span> · VIRTUAL <span class="badge-pass">[ PASS ]</span></p>
           <ul class="spec-module-list feature-detail-notes">
             <li>Audio CDs Session-at-Once and data/video discs without the Windows writer (<code>--native</code> on the command line, or "Direct drive commands" in the app — on by default in the app for audio CDs, falling back to the Windows writer if the drive does not offer Session-at-Once, for dual-layer DVD-Video, and for a DVD-RW, in the app and with burn-data and burn-iso, where a quick-erased disc that cannot be left open still goes to the Windows writer (a Settings switch, or --windows-writer on the command line, turns the DVD-RW default off); off by default elsewhere); the disc is always read back and compared.</li>
-            <li>Audio and DVD burns have run on one drive so far (LG GP60NB50) on CD-R, CD-RW, DVD-R, DVD-RW, DVD+R, DVD+RW and dual-layer DVD+R; a second drive (Lite-On iHAS124) has written one data CD-R this way (206 MB, 497 files, every file identical), and no DVD or audio disc.</li>
+            <li>DVD burns have run on one drive so far (LG GP60NB50), and audio burns mostly there, on CD-R, CD-RW, DVD-R, DVD-RW, DVD+R, DVD+RW and dual-layer DVD+R; a second drive (Lite-On iHAS124) has written one data CD-R this way (206 MB, 497 files, every file identical) and one audio CD-R Session-at-Once with CD-Text (17 tracks, 47 minutes, a test write first, then every sample identical on read-back, 2026-11-30), and no DVD.</li>
             <li>Mixed-mode CDs (a Mode 1 data track, then audio) from a <code>.cue</code> file too: a CD-RW, where Windows read the data track's files back identical, and a CD-R with the write-offset correction on (2,001 data sectors, then 78 minutes of audio, 2026-11-21): the table of contents, CD-Text, data track and every audio sample read back identical after a careful re-read of two sectors, and all 154 files hashed identical through Windows.</li>
             <li>A Mode 2 / CD-ROM XA data track (<code>MODE2/2352</code> or <code>MODE2/2336</code>) as track 1 has run only in the drive simulator, not on a real disc.</li>
             <li>Blank single-layer DVD-R, DVD-RW and DVD+R can also be written this way.</li>
@@ -262,7 +262,8 @@
           <ul class="spec-module-list feature-detail-notes">
             <li>The Windows writer cannot write lead-in CD-Text.</li>
             <li>The direct writer (on by default on the Audio CD screen when the drive offers Session-at-Once, or <code>--native</code> on <code>burn-audio</code>) writes CD-Text, ISRC and catalog codes, then reads the disc back and compares it.</li>
-            <li>Run on real hardware on one drive so far (LG GP60NB50): a CD-RW and a CD-R, where CD-Text, ISRC and catalog codes and the audio all read back correctly; not yet checked in a stand-alone CD player</li>
+            <li>Run on real hardware on two drives: in the LG GP60NB50 a CD-RW and a CD-R, where CD-Text, ISRC and catalog codes and the audio all read back correctly, and in the Lite-On iHAS124 a 17-track CD-R with album and track CD-Text (2026-11-30), where the CD-Text and every audio sample read back correctly, the CD-Text also read correctly in an LG BP50NB40, and a car CD player showed the titles and played the gapless tracks without clicks.</li>
+            <li>ISRC and catalog codes have not been checked in a stand-alone player</li>
           </ul>
         </div>
         <div class="cell" id="dvd-r-book-type-bitsetting">
