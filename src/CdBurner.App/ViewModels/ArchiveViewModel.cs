@@ -466,7 +466,7 @@ public class ArchiveViewModel : ObservableObject
         set => SetProperty(ref _setDvdRomBookTypeWhenSupported, value);
     }
 
-    /// <summary>On by itself for a DVD-RW while the setting allows it, until the user sets the box (as on the Data Disc screen).</summary>
+    /// <summary>On by itself for a disc the direct default covers while the setting allows it, until the user sets the box (as on the Data Disc screen).</summary>
     public void ApplyDirectDefaultForDisc(MediaStatusDto? status, bool enabled)
     {
         if (_directDefault.Decide(_useDirectDriveCommands, enabled && DirectWritingDefault.Prefers(status)) is bool value)

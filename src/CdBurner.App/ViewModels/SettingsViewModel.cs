@@ -62,7 +62,7 @@ public class SettingsViewModel : ObservableObject
         nameof(EjectAfterBurnByDefault), nameof(NotifyWhenBurnFinishes), nameof(EnableBurnFreeByDefault),
         nameof(TempStagingDirectory), nameof(ThemeMode), nameof(UiLanguage), nameof(FfmpegExecutablePath), nameof(EnableVirtualDrive),
         nameof(LogRingBufferCapacity), nameof(LookupMusicBrainzByDefault), nameof(VerifyAccurateRipByDefault),
-        nameof(VerifyCtdbByDefault), nameof(CheckForUpdatesOnStartup), nameof(DirectWritingForDvdRw),
+        nameof(VerifyCtdbByDefault), nameof(CheckForUpdatesOnStartup), nameof(DirectWritingByDefault),
         nameof(EnableExplorerShellIntegration)
     ];
 
@@ -162,16 +162,16 @@ public class SettingsViewModel : ObservableObject
     }
 
     /// <summary>
-    /// Burn screens turn on direct drive commands by themselves while a DVD-RW is in the drive: Windows' writer formats
-    /// a DVD-RW for overwriting and cannot add sessions to it. A screen's own tick wins.
+    /// Burn screens turn on direct drive commands by themselves for the discs proven with them (CD-R, CD-RW, DVD-R, DVD+R, DVD-RW, DVD+RW;
+    /// <see cref="CdBurner.Core.Burning.DirectWritingDefault"/>). A screen's own tick wins.
     /// </summary>
-    public bool DirectWritingForDvdRw
+    public bool DirectWritingByDefault
     {
-        get => _directWritingForDvdRw;
-        set => SetProperty(ref _directWritingForDvdRw, value);
+        get => _directWritingByDefault;
+        set => SetProperty(ref _directWritingByDefault, value);
     }
 
-    private bool _directWritingForDvdRw = true;
+    private bool _directWritingByDefault = true;
 
     /// <summary>
     /// Whether to enable buffer underrun protection (BURN-Proof / Burn-Free) by default.
@@ -688,7 +688,7 @@ public class SettingsViewModel : ObservableObject
         VerifyCtdbByDefault = settings.VerifyCtdbByDefault;
         CheckForUpdatesOnStartup = settings.CheckForUpdatesOnStartup;
         NotifyWhenBurnFinishes = settings.NotifyWhenBurnFinishes;
-        DirectWritingForDvdRw = settings.DirectWritingForDvdRw;
+        DirectWritingByDefault = settings.DirectWritingByDefault;
         EnableExplorerShellIntegration = settings.EnableExplorerShellIntegration
             || ShellIntegrationManager.IsRegistered(_shellIntegrationRegistry);
         UpdateReadOffsetSummary(settings);
@@ -708,7 +708,7 @@ public class SettingsViewModel : ObservableObject
         settings.StrictVerify = StrictVerify;
         settings.EjectAfterBurnByDefault = EjectAfterBurnByDefault;
         settings.EnableBurnFreeByDefault = EnableBurnFreeByDefault;
-        settings.DirectWritingForDvdRw = DirectWritingForDvdRw;
+        settings.DirectWritingByDefault = DirectWritingByDefault;
         settings.TempStagingDirectory = TempStagingDirectory;
         settings.ThemeMode = ThemeMode;
         settings.UiLanguage = UiLanguage;

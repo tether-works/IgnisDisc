@@ -56,9 +56,9 @@
   <data name="UiSettingsAutomaticallyVerifyMediaAfterBurnCompletion" xml:space="preserve"><value>書き込み完了後にメディアを自動的に検証する</value></data>
   <data name="UiSettingsStrictVerifyForceEveryReadFrom" xml:space="preserve"><value>厳密な検証: すべての読み取りをディスクから強制する（数倍遅くなります）</value></data>
   <data name="UiSettingsOffTheCheckForcesTheDrive" xml:space="preserve"><value>オフ: ドライブのメモリに書き込みデータが残っている可能性がある部分（先頭と最後に書き込んだ部分）だけディスクから強制的に読み取り、残りは通常速度で読み取ります。オン: すべての読み取りを強制します。</value></data>
-  <data name="UiSettingsUseDirectDriveCommandsForDVD" xml:space="preserve"><value>DVD-RWにドライブ直接コマンドを使用する（追加セッション用に開いたままにします）</value></data>
-  <data name="UiSettingsUseDirectDriveCommandsForDVD2" xml:space="preserve"><value>DVD-RWにドライブ直接コマンドを使用する</value></data>
-  <data name="UiSettingsOnTheBurnScreensTickDirect" xml:space="preserve"><value>オン: DVD-RWがドライブに入っている間、書き込み画面が「ドライブ直接コマンド」を自動でオンにします。Windows標準のライターはDVD-RWを上書き用にフォーマットするため、セッションを追加できません。各画面で自分で設定した内容が常に優先されます。</value></data>
+  <data name="UiSettingsDirectWritingByDefault" xml:space="preserve"><value>実績のあるディスクにドライブ直接コマンドを使用する（CD、DVD）</value></data>
+  <data name="UiSettingsDirectWritingByDefaultName" xml:space="preserve"><value>実績のあるディスクにドライブ直接コマンドを使用する</value></data>
+  <data name="UiSettingsDirectWritingByDefaultTip" xml:space="preserve"><value>オン: CD-R、CD-RW、DVD-R、DVD+R、DVD-RW、DVD+RW（2層DVDとBlu-rayを除く）がドライブに入っていると、書き込み画面が「ドライブ直接コマンド」を自動でオンにします。これらのディスクは実際のドライブで書き込み、同一内容で読み戻せることを確認済みです。Windows標準のライターはDVD-RWを上書き用にフォーマットするため、セッションを追加できません。オフ: 自分でオンにしない限り、すべてのディスクをWindows標準のライターで書き込みます。各画面で自分で設定した内容が常に優先されます。</value></data>
   <data name="UiSettingsEjectOpticalDriveTrayWhenBurn" xml:space="preserve"><value>書き込み完了時に光学ドライブのトレイを取り出す</value></data>
   <data name="UiSettingsTellMeWhenABurnFinishes" xml:space="preserve"><value>書き込みが終わったら通知する（サウンド、タスクバーボタンの点滅、メッセージ）</value></data>
   <data name="UiSettingsTellMeWhenABurnFinishes2" xml:space="preserve"><value>書き込みが終わったら通知する</value></data>

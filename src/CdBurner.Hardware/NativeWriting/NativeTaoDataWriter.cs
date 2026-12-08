@@ -301,6 +301,9 @@ public sealed partial class NativeTaoDataWriter
         }
         if (!tao.Present || !tao.Current)
         {
+            // Nothing written yet: the engine hands the disc to the Windows writer with this reason, which matters now
+            // that CD-R and CD-RW go to direct writing by default (DirectWritingDefault).
+            state.UnsupportedDisc = true;
             throw Stop("The drive does not offer Track-at-Once writing for this disc.");
         }
         if (request.TestWrite && !tao.TestWrite)

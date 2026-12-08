@@ -92,6 +92,10 @@ public sealed class VirtualMmcDrive : IScsiTransport
     public int OverburnLimitSectors { get; set; }
 
     public bool OffersSessionAtOnce { get; set; } = true;
+
+    /// <summary>CD: the drive lists Track at Once (feature 0x002D). Off for a drive that writes CDs only Session-at-Once.</summary>
+    public bool OffersTrackAtOnce { get; set; } = true;
+
     public bool OffersTestWrite { get; set; } = true;
     public bool OffersRwSubchannel { get; set; } = true;
     public bool OffersBufferUnderrunFree { get; set; } = true;
@@ -1485,7 +1489,7 @@ public sealed class VirtualMmcDrive : IScsiTransport
         bool dvdMinus = Profile is NativeTaoDataWriter.ProfileDvdMinusR or NativeTaoDataWriter.ProfileDvdMinusRwSequential
             or NativeTaoDataWriter.ProfileDvdMinusRDualLayer or NativeTaoDataWriter.ProfileDvdMinusRDualLayerJump;
         Add(NativeTaoDataWriter.FeatureIncrementalStreaming, 0, dvdMinus && OffersIncremental);
-        Add(MmcCommandBuilder.FeatureTrackAtOnce, (byte)((OffersBufferUnderrunFree ? 0x40 : 0) | (OffersTestWrite ? 0x04 : 0)), cd);
+        Add(MmcCommandBuilder.FeatureTrackAtOnce, (byte)((OffersBufferUnderrunFree ? 0x40 : 0) | (OffersTestWrite ? 0x04 : 0)), cd && OffersTrackAtOnce);
         if (OffersSessionAtOnce)
         {
             byte flags = (byte)((OffersBufferUnderrunFree ? 0x40 : 0) | 0x20 | (OffersTestWrite ? 0x04 : 0) | 0x02 | (OffersRwSubchannel ? 0x01 : 0));

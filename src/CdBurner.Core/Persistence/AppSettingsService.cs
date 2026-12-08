@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using CdBurner.Core.Primitives;
 
 namespace CdBurner.Core.Persistence;
@@ -56,10 +58,29 @@ public class AppSettings
     public bool EnableBurnFreeByDefault { get; set; } = true;
 
     /// <summary>
-    /// Whether the burn screens turn on direct drive commands by themselves when a DVD-RW is in the drive
-    /// (<see cref="CdBurner.Core.Burning.DirectWritingDefault"/>). On by default; the user's own tick on a screen wins.
+    /// Whether the burn screens and <c>burn-data</c> / <c>burn-iso</c> use direct drive commands by themselves for the
+    /// discs proven with them (<see cref="CdBurner.Core.Burning.DirectWritingDefault.Covers"/>). On by default; the
+    /// user's own tick on a screen wins. Off sends every disc to the Windows writer unless the user ticks the box.
     /// </summary>
-    public bool DirectWritingForDvdRw { get; set; } = true;
+    public bool DirectWritingByDefault { get; set; } = true;
+
+    /// <summary>
+    /// Reads the switch from settings files written before it covered more than DVD-RW, when it was stored as
+    /// <c>directWritingForDvdRw</c>, so a user's "off" carries over. Never written back (null is skipped on save).
+    /// </summary>
+    [JsonPropertyName("directWritingForDvdRw")]
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public bool? LegacyDirectWritingForDvdRw
+    {
+        get => null;
+        set
+        {
+            if (value is bool stored)
+            {
+                DirectWritingByDefault = stored;
+            }
+        }
+    }
 
     /// <summary>
     /// Temporary directory path used for ISO staging, audio decoding, and DVD transcode scratch files.
@@ -216,7 +237,7 @@ public class AppSettings
             EjectAfterBurnByDefault = EjectAfterBurnByDefault,
             NotifyWhenBurnFinishes = NotifyWhenBurnFinishes,
             EnableBurnFreeByDefault = EnableBurnFreeByDefault,
-            DirectWritingForDvdRw = DirectWritingForDvdRw,
+            DirectWritingByDefault = DirectWritingByDefault,
             TempStagingDirectory = TempStagingDirectory,
             ThemeMode = ThemeMode,
             UiLanguage = UiLanguage,

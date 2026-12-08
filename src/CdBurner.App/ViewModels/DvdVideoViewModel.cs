@@ -999,11 +999,13 @@ public partial class DvdVideoViewModel : ObservableObject
 
     /// <summary>
     /// Direct drive commands by themselves while a DVD-RW is in the drive and <paramref name="enabled"/> (the setting)
-    /// allows it (<see cref="DirectWritingDefault.Prefers"/>), until the user sets the box.
+    /// allows it (<see cref="DirectWritingDefault.Prefers"/>), until the user sets the box. The DVD-Video screen keeps
+    /// its own narrower rule (decision of 2026-12-07): direct for a DVD-RW and for movies that need a
+    /// dual-layer disc; other single-layer discs stay with the Windows writer unless the user ticks the box.
     /// </summary>
     public void ApplyDirectDefaultForDisc(MediaStatusDto? status, bool enabled)
     {
-        _discPrefersDirect = enabled && DirectWritingDefault.Prefers(status);
+        _discPrefersDirect = enabled && DirectWritingDefault.Prefers(status) && status!.MediaType == DiscMediaType.DvdMinusRw;
         ApplyDirectDefaultForLayers();
     }
 

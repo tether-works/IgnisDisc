@@ -1145,7 +1145,7 @@ public static partial class CliCommandRunner
 
     /// <summary>
     /// The writer for the disc in the drive: <paramref name="chosen"/> when <c>--native</c> was given; otherwise direct
-    /// drive commands for a disc they suit better (a DVD-RW, <see cref="DirectWritingDefault"/>) unless
+    /// drive commands for a disc proven with them (<see cref="DirectWritingDefault.Covers"/>) unless
     /// <c>--windows-writer</c>; otherwise null, the Windows writer. Says so on <paramref name="note"/> when the default
     /// picked the direct writer.
     /// </summary>
@@ -1167,7 +1167,7 @@ public static partial class CliCommandRunner
         }
         if (!cmd.IsJson)
         {
-            note.WriteLine(DirectWritingDefault.Note + " (--windows-writer uses Windows' writer.)");
+            note.WriteLine(DirectWritingDefault.NoteFor(status.MediaType) + " (--windows-writer uses Windows' writer.)");
         }
         return new NativeDataBurnEngine(fallback, cmd.GetOption("log-dir"));
     }

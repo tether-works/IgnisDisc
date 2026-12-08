@@ -23,7 +23,7 @@ public static partial class CliCommandRunner
         "strictVerify",
         "ejectAfterBurnByDefault",
         "enableBurnFreeByDefault",
-        "directWritingForDvdRw",
+        "directWritingByDefault",
         "tempStagingDirectory",
         "themeMode",
         "ffmpegExecutablePath",
@@ -53,6 +53,10 @@ public static partial class CliCommandRunner
     private static string ResolveCanonicalSettingKey(string rawKey)
     {
         string normalized = NormalizeSettingKey(rawKey);
+        if (string.Equals(normalized, "directWritingForDvdRw", StringComparison.OrdinalIgnoreCase))
+        {
+            normalized = "directWritingByDefault"; // its name before the switch covered CD-R and CD-RW too
+        }
         foreach (string key in SupportedSettingsKeys)
         {
             if (string.Equals(normalized, NormalizeSettingKey(key), StringComparison.OrdinalIgnoreCase))
@@ -72,7 +76,7 @@ public static partial class CliCommandRunner
         "strictVerify" => settings.StrictVerify,
         "ejectAfterBurnByDefault" => settings.EjectAfterBurnByDefault,
         "enableBurnFreeByDefault" => settings.EnableBurnFreeByDefault,
-        "directWritingForDvdRw" => settings.DirectWritingForDvdRw,
+        "directWritingByDefault" => settings.DirectWritingByDefault,
         "tempStagingDirectory" => settings.TempStagingDirectory,
         "themeMode" => settings.ThemeMode.ToString(),
         "ffmpegExecutablePath" => settings.FfmpegExecutablePath,
@@ -106,8 +110,8 @@ public static partial class CliCommandRunner
             case "enableBurnFreeByDefault":
                 settings.EnableBurnFreeByDefault = ParseSettingBool(canonicalKey, rawValue);
                 break;
-            case "directWritingForDvdRw":
-                settings.DirectWritingForDvdRw = ParseSettingBool(canonicalKey, rawValue);
+            case "directWritingByDefault":
+                settings.DirectWritingByDefault = ParseSettingBool(canonicalKey, rawValue);
                 break;
             case "tempStagingDirectory":
                 if (string.IsNullOrWhiteSpace(rawValue))

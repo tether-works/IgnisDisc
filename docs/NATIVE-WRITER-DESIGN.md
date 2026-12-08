@@ -27,8 +27,9 @@
 identical: two tracks with CD-Text on a CD-RW, and four tracks on a CD-R with CD-Text, catalog and ISRC codes,
 pre-emphasis and copy bits, audio in pre-gaps and audio in front of track 1. A mixed-mode CD (a data track, then two
 audio tracks) has been written on a CD-RW and read back identical, and again on a CD-R with the write-offset
-correction on (2026-11-21, results table). DVD writes have run on one drive model only (the LG GP60NB50). A second drive, the Lite-On iHAS124, has written a
-data CD-R and a 17-track audio CD-R with CD-Text (2026-11-30, results table), and a third drive, the LG BP50NB40, has
+correction on (2026-11-21, results table). DVD writes have run on two drive models: the LG GP60NB50 and, since
+2026-12-07, the Lite-On iHAS124, which has also written a data CD-R, a 17-track audio CD-R with CD-Text (2026-11-30)
+and a 9-track audio CD-R with the write-offset correction (2026-12-07; results table), and a third drive, the LG BP50NB40, has
 written a single-layer BD-RE and a single-layer BD-R. The Lite-On audio CD-R is the first disc played in a stand-alone
 player: a car CD player showed the CD-Text titles and played the gapless tracks without clicks.
 
@@ -206,7 +207,12 @@ tray. That is read from the Removable Medium feature (0x0003): only a caddy or o
 Eject bits is cycled (START STOP UNIT eject, then load, then wait until ready and check the disc reads blank), and
 the real write follows in the same run (`TrayReload`, since 2026-11-11, simulator only). A pop-up (spring) tray, a
 changer, or a tray without the Load bit is never ejected. The GP60NB50 reports tray, Load 0, Eject 1, so it still
-stops for a reload by hand.
+stops for a reload by hand. The Lite-On iHAS124 (motorised tray, Load and Eject bits set) never needed the reload:
+after a CD-R audio test write (2026-11-30) and a DVD-R data test write (2026-12-07) it reported the disc blank at
+once, so the real write followed in the same run without a prompt and the cycle was not run. In this PC its tray
+is also blocked by the case (`eject` answers 4/53/00), so a reload there would have stopped for the owner anyway.
+The reload cycle itself is still tested in the simulator only; no drive on hand has both a motorised tray and the
+simulated session.
 
 **Pre-gap audio and flags.** A track's cue sheet entries carry its control bits (0x10 pre-emphasis, 0x20 digital
 copy permitted); the lead-in, catalog and lead-out entries carry plain audio control. A pre-gap may end in audio
@@ -379,7 +385,10 @@ measures C and is not corrected; a drive missing from the list is never correcte
 
 List layout, read from the file (339,204 bytes on 2026-11-11, 4,916 records of 69 bytes): a little-endian 16-bit
 read offset, the name "VENDOR - PRODUCT" in 33 bytes padded with zeros, a 32-bit submission count (capped at 255),
-30 bytes not used here. The GP60NB50 is listed at +6 (255 submissions); C measured 0 on every burn, so W = −6.
+30 bytes not used here. The GP60NB50 is listed at +6 (255 submissions); C measured 0 on every burn, so W = −6. The Lite-On iHAS124
+(`ATAPI - iHAS124   F`, +6, 255 submissions) measured C = 0 on its first audio burn (2026-11-30) and again on the
+corrected one (2026-12-07), so W = −6 there too; the LG BP50NB40 is also listed at +6. A drive with a different
+write offset has not been tried.
 
 ## Overburning (CD-R, Session-at-Once only)
 
@@ -499,11 +508,16 @@ Results:
 | 2026-11-27 | LG BP50NB40 | the same BD-RE, re-written with a fixed-record BDMV test clip and full 3 h 6 min film (`SMAUG_EXT`, 21.8 GB) | Blu-ray Video BDMV (corrected 10-byte STN entries, 22-byte StreamCodingInfo, `HDMV` block, AUXDATA/BDJO/JAR/META folders); `burn-iso --native --streaming --overwrite` | Test clip played on Xbox Series X and PlayStation 5 (`0ef7d4b`). On the full 21.8 GB disc (`10,648,258 + 30` sectors, 2,403 s writing at **2.02x**, built-in read-back verified), PlayStation 5 played video with **no sound and no menu** (checked 2026-11-28). Root cause: `BdavTsMuxer` carried FFmpeg's `0xBD` PES instead of Blu-ray `0xFD` + `01 81 71`, omitted ATSC `0x05`/`0x81` PMT descriptors on `0x81`, and `MovieObject.bdmv` lacked `SetStream(audio=1)`. Fixed in `fc711bd`. |
 | 2026-11-28 | LG BP50NB40 (first real BD-R write) | blank Verbatim BD-R SRM (VERBAT-IMe, `12,219,392` free sectors) | Blu-ray Video image made by `author-bdmv` (UDF 2.50, 22,493,007,872 bytes): 3 h 48 min 4K HDR10 film tone-mapped to 1080p23.976 H.264 (fit-to-disc 11,946 kbps), 640 kbps 5.1 AC-3 with `0xFD` PES + PMT descriptors, 48 chapters, PGS `.sup` subtitles, and 1-page Top Menu; `burn-iso --native` (streaming off) | `10,982,914 + 30` padding sectors (`10,982,944` total), 343,217 `WRITE`s, 0 failures, 2,415.6 s writing (**2.07x**, `8.88 MB/s`; requested `26,972` kB/s fell 2 kB/s under the drive's `26,974` kB/s 6x descriptor so `SET STREAMING` selected `8,991` kB/s 2.0x). `SYNCHRONIZE CACHE` 3.75 s, track close `001b` 0.5 ms, and **`110b` finalize with minimal radius accepted directly (0.5 ms)**; disc closed (`discStatus: 2`). Read-back passed; USB stayed up throughout (`0` drops). Independent check: Windows mounted the UDF 2.50 disc and **all 16 files** (including the 22.49 GB stream) were SHA-256 identical to the mounted ISO. **PlayStation 5 check (2026-11-28):** PS5 showed the `00000.m2ts` menu backdrop (`"USE DIRECTIONAL KEYS & ENTER TO SELECT"`), but showed no interactive buttons and ignored controller input, so the feature could not be started on the disc. Root cause: `BdavTsMuxer` injected IG `0x1400` packets at SPN `4..97` before the first PCR and `EP_map[0]` (`SPN 98`), `BdmvIgMenuEncoder` emitted `PDS`/`ODS`/`END` without separate T-STD decode timestamps (`DTS < PTS`), and 1-page `MovieObject` `SetStream` cleared subtitle display after `JumpTitle`; fixed afterwards and awaiting a BD-RE console re-test before burning another BD-R. |
 | 2026-11-30 | Lite-On iHAS124 (CL9E, first audio write) | blank CMC Magnetics CD-R (ATIP 97:26:66, phthalocyanine, 79:59:71) | Real audio write, Session-at-Once, `--test-first`: 17 MP3 tracks (47:29, 213,728 sectors), gapless (pre-gap 0 after track 1), album and track CD-Text from the tags (47 packs), 16x, write-offset correction not yet measured for this drive | Feature 0x002E current (SAO, raw, test write, R-W subchannel). Test write: 225,362 sectors (11,484 lead-in) at 16.0x in 178 s, SYNCHRONIZE CACHE 10.4 s; READ DISC INFORMATION then reported the disc blank (status 0) and the real write's cue sheet was accepted at once, with no reload and no `5/30/06` (unlike the GP60NB50). Real write: 16.0x, 15,880 WRITEs, none failed, p95 22.6 ms; SYNCHRONIZE CACHE 11.6 s. Read-back: table of contents, 47 CD-Text packs and all 125,672,064 samples identical, combined offset measured 0 samples, no re-reads; whole run 8 min 50 s. Drive buffer (READ BUFFER CAPACITY) held 98-99 % while writing. Read in an LG BP50NB40: CD-Text and table of contents correct. Played in a car CD player: album and track titles shown, tracks 9-16 (continuous music) played across every track change without clicks. |
+| 2026-12-07 | Lite-On iHAS124 (first DVD write on this drive) | blank Verbatim DVD-R (MCC 03RG20) | Data, `burn-data --native --test-first --udf`: a music folder (1.52 GB, 256 files, 743,774 sectors) | Disc-At-Once, SET STREAMING 8x (offered 16x/12x/8x/6x). Test write 201 s; **READ DISC INFORMATION reported the disc blank straight after it**, so the real write began 0.02 s later with no reload and no prompt (the GP60NB50 needs a reload here). SEND OPC 13.4 s, writing 203 s (5.4x over the whole burn), the drive closed the disc after SYNCHRONIZE CACHE (9.4 s), one data track of 743,776 sectors. Read-back passed; 256/256 files SHA-256 identical through Windows' UDF mount. |
+| 2026-12-07 | Lite-On iHAS124 | blank Verbatim DVD+R | Data, `burn-data --native --udf`: a picture folder (972 MB, 1,352 files) | SET STREAMING 8x, 14,883 WRITEs (p95 9.2 ms), writing 134 s; CLOSE TRACK, then **finalize 101b accepted** (as on the GP60NB50); one track of 474,464 sectors. Read-back passed; 1,352/1,352 files identical through Windows. |
+| 2026-12-07 | Lite-On iHAS124 | new Verbatim DVD+RW (MKM-A02-00), never formatted | Data, `burn-data --native --udf`: 1.17 GB, 5,767 files | Background format status 0: FORMAT UNIT 26h, drive ready after 16.5 s, 573,589 sectors from LBA 0 at 4x (the only speed offered), 212 s writing, CLOSE SESSION. Read-back passed; 5,767/5,767 files identical through Windows. |
+| 2026-12-07 | Lite-On iHAS124 | the same DVD+RW | Data written over it, `burn-data --native --overwrite --udf` (384 MB, 70 files) | **Background format status 1 (partly formatted)**: FORMAT UNIT 26h restart, ready after 3.6 s, then 187,466 sectors from LBA 0 in 71 s. Read-back passed; 70/70 files identical through Windows. |
+| 2026-12-07 | Lite-On iHAS124 | blank CD-R (ATIP 97:26:07) | Audio, Session-at-Once, `burn-audio --dao --native --write-offset auto`: 9 tracks of 16-bit WAV (33.6 min), CD-Text | Write offset −6 (combined 0 from the 2026-11-30 burn, read +6 from AccurateRip's list): the audio sent 6 samples later. 16.0x, 5,626 WRITEs, none refused. Read-back: TOC, 16 CD-Text packs and all 88,913,832 samples identical, combined offset 0 again. A rip with `--read-offset 6 --no-secure` gave back **every sample of all 9 tracks** (each ripped track only longer by silent sector padding). The secure rip (C2 pointers, the default) stalled before reading any audio on this drive, twice (about 1.7 small commands a second, no audio read); not yet explained. |
 
 Media on hand: CD-RW, CD-R, DVD-R, DVD+RW, DVD+R, DVD-RW (Ritek), DVD+R DL (Verbatim, used 2026-11-14), BD-R and M-DISC BD-R (Verbatim) and BD-RE (CMC Magnetics). No DVD-RAM, BD-R DL or BDXL yet.
 
 Second DVD writer, Lite-On iHAS124 (internal SATA, firmware CL9E), connected 2026-11-19, probed read-only the same
-day, and used for its first CD-R data burns on 2026-11-20 (rows above). On 2026-11-21 it was probed read-only with a blank DVD-R, DVD+R, DVD-RW and CD-RW (write speeds 16x, 12x, 8x, 6x on DVD-R and DVD+R, 2x on DVD-RW, 10x on CD-RW; ready 10 to 18 s after `load`; each blank reads as one sector). No DVD or audio disc has been written on it. It names itself `ATAPI` / `iHAS124   F` in INQUIRY, lists CD-R/RW, DVD±R, DVD±RW
+day, and used for its first CD-R data burns on 2026-11-20 (rows above). On 2026-11-21 it was probed read-only with a blank DVD-R, DVD+R, DVD-RW and CD-RW (write speeds 16x, 12x, 8x, 6x on DVD-R and DVD+R, 2x on DVD-RW, 10x on CD-RW; ready 10 to 18 s after `load`; each blank reads as one sector). Its first DVD writes followed on 2026-12-07 (results table). It names itself `ATAPI` / `iHAS124   F` in INQUIRY, lists CD-R/RW, DVD±R, DVD±RW
 and DVD±R DL profiles (no DVD-RAM, no Blu-ray), and reports a motorised tray with the Load bit set: `load`
 closed the open tray by itself and the drive came ready. For a FORNET CD-R its write speed list holds a single
 entry, 16x CLV, where the GP60NB50 offers 24x, 16x and 10x.

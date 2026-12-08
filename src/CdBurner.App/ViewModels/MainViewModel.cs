@@ -1,4 +1,4 @@
-﻿using CdBurner.App.Launch;
+using CdBurner.App.Launch;
 using CdBurner.App.Resources;
 using System.Collections.ObjectModel;
 using System.IO;
@@ -668,7 +668,7 @@ public class MainViewModel : ObservableObject, IDisposable
             _dvdVideo.RefreshFfmpegStatus();
         }
 
-        ApplyDirectWritingDefaults(); // the DVD-RW setting may just have changed
+        ApplyDirectWritingDefaults(); // the direct-writing setting may just have changed
     }
 
     private void InitializeWorkspaces()
@@ -969,12 +969,12 @@ public class MainViewModel : ObservableObject, IDisposable
 
     /// <summary>
     /// Ticks "Direct drive commands" on the data, image, archive and DVD-Video screens while the disc in the drive is a
-    /// DVD-RW (<see cref="CdBurner.Core.Burning.DirectWritingDefault"/>) and the setting allows it, and unticks a box it
+    /// disc the direct default covers (<see cref="CdBurner.Core.Burning.DirectWritingDefault"/>) and the setting allows it, and unticks a box it
     /// ticked itself when another disc goes in. A box the user set stays as they set it.
     /// </summary>
     private void ApplyDirectWritingDefaults()
     {
-        bool enabled = _settings?.DirectWritingForDvdRw ?? true;
+        bool enabled = _settings?.DirectWritingByDefault ?? true;
         var status = CurrentMediaStatus;
         _dataBurn?.ApplyDirectDefaultForDisc(status, enabled);
         _imageStudio?.ApplyDirectDefaultForDisc(status, enabled);

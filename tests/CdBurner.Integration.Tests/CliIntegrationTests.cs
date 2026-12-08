@@ -495,11 +495,12 @@ public sealed class CliIntegrationTests : IDisposable
 
         var (burnOut, burnErr) = CreateStringWriters();
         Assert.Equal(0, await CliCommandRunner.RunAsync(
-            new[] { "burn-iso", "--drive", "VDRV-01", "--iso", iso, "--json" }, burnOut, burnErr, _deviceService, _burnEngine));
+            new[] { "burn-iso", "--drive", "VDRV-01", "--iso", iso, "--windows-writer", "--json" }, burnOut, burnErr, _deviceService, _burnEngine));
 
         using var doc = ParseJsonOutput(burnOut);
         Assert.True(doc.RootElement.GetProperty("verified").GetBoolean());
-        // The virtual drive offers 8x to 48x for CD-R and says nothing about rotation: the 16x ceiling applies.
+        // Windows' writer (a CD-R otherwise goes to the direct writer): the virtual drive offers 8x to 48x for CD-R and
+        // says nothing about rotation, so the 16x ceiling applies.
         Assert.Equal(16.0, doc.RootElement.GetProperty("averageSpeedMultiplier").GetDouble(), 1);
     }
 
@@ -512,7 +513,8 @@ public sealed class CliIntegrationTests : IDisposable
 
         var (burnOut, burnErr) = CreateStringWriters();
         Assert.Equal(0, await CliCommandRunner.RunAsync(
-            new[] { "burn-iso", "--drive", "VDRV-01", "--iso", iso, "--speed", "max", "--no-verify", "--json" },
+            // Windows' writer: a direct burn (the default for a CD-R) is always read back, so --no-verify applies only here.
+            new[] { "burn-iso", "--drive", "VDRV-01", "--iso", iso, "--speed", "max", "--no-verify", "--windows-writer", "--json" },
             burnOut, burnErr, _deviceService, _burnEngine));
 
         using var doc = ParseJsonOutput(burnOut);
@@ -603,13 +605,32 @@ public sealed class CliIntegrationTests : IDisposable
         _recorder.InsertMedia(medium);
 
         var args = new List<string> { "burn-iso", "--drive", "VDRV-01", "--iso", iso, "--layer-break", layerBreak };
-        if (native) args.Add("--native");
+        args.Add(native ? "--native" : "--windows-writer"); // a CD-RW would otherwise get the direct writer by default
         var (_, err) = CreateStringWriters();
         int code = await CliCommandRunner.RunAsync(args.ToArray(), new StringWriter(), err, _deviceService, _burnEngine);
 
         Assert.NotEqual(0, code);
         Assert.Contains(expected, err.ToString());
         Assert.True(medium.IsBlank);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BurnData_OnACdR_UsesDirectDriveCommandsByDefault_UnlessWindowsWriterIsAsked(bool windowsWriter)
+    {
+        string folder = CreateSampleDataFolder(windowsWriter ? "CdRWindows" : "CdRDefault");
+        using var medium = VirtualDiscMedium.CreateBlankCdR700();
+        _recorder.InsertMedia(medium);
+        var args = new List<string> { "burn-data", "--drive", "VDRV-01", "--input", folder, "--log-dir", Path.Combine(_tempDir, "cdr-default-logs") };
+        if (windowsWriter) args.Add("--windows-writer");
+
+        var (out1, err1) = CreateStringWriters();
+        int code = await CliCommandRunner.RunAsync(args.ToArray(), out1, err1, _deviceService, _burnEngine);
+
+        Assert.True(code == 0, err1.ToString() + out1);
+        Assert.Equal(!windowsWriter, out1.ToString().Contains(DirectWritingDefault.NoteFor(DiscMediaType.CdR), StringComparison.Ordinal));
+        Assert.False(medium.IsBlank);
     }
 
     [Fact]
@@ -629,7 +650,7 @@ public sealed class CliIntegrationTests : IDisposable
             new[] { "burn-data", "--drive", "VDRV-01", "--input", first, "--no-close", "--log-dir", logs },
             out1, err1, _deviceService, _burnEngine);
         Assert.True(code1 == 0, err1.ToString() + out1);
-        Assert.Contains(DirectWritingDefault.Note, out1.ToString());
+        Assert.Contains(DirectWritingDefault.NoteFor(DiscMediaType.DvdMinusRw), out1.ToString());
         Assert.DoesNotContain(DataBurnService.NotLeftOpenMessage, out1.ToString());
         Assert.False(medium.InRestrictedOverwriteMode);
         Assert.False(medium.IsFinalized);
@@ -683,7 +704,7 @@ public sealed class CliIntegrationTests : IDisposable
     }
 
     [Fact]
-    public async Task BurnData_OnACdRw_KeepsTheWindowsWriterByDefault()
+    public async Task BurnData_OnACdRw_UsesTheDirectWriterByDefault_AndAlwaysReadsItBack()
     {
         string folder = CreateSampleDataFolder("CdRwDefault");
         using var medium = VirtualDiscMedium.CreateBlankCdRw700();
@@ -691,11 +712,12 @@ public sealed class CliIntegrationTests : IDisposable
 
         var (stdout, stderr) = CreateStringWriters();
         int code = await CliCommandRunner.RunAsync(
-            new[] { "burn-data", "--drive", "VDRV-01", "--input", folder, "--json" },
+            new[] { "burn-data", "--drive", "VDRV-01", "--input", folder, "--no-verify", "--log-dir", Path.Combine(_tempDir, "cdrw-default-logs"), "--json" },
             stdout, stderr, _deviceService, _burnEngine);
         Assert.True(code == 0, stderr.ToString() + stdout);
         using var doc = ParseJsonOutput(stdout);
-        Assert.False(doc.RootElement.TryGetProperty("directWrite", out _));
+        Assert.Equal("direct", doc.RootElement.GetProperty("directWrite").GetProperty("writer").GetString());
+        Assert.True(doc.RootElement.GetProperty("verified").GetBoolean());
     }
 
     [Fact]
@@ -1579,9 +1601,10 @@ public sealed class CliIntegrationTests : IDisposable
         var engine = new OptionsCapturingEngine();
         var devices = new TestDeviceService(recorder);
 
+        // Windows' writer: a DVD+RW otherwise goes to the direct writer by default, which would open this fake drive.
         var (out1, err1) = CreateStringWriters();
         int refused = await CliCommandRunner.RunAsync(
-            new[] { "burn-data", "--drive", recorder.UniqueId, "--input", input }, out1, err1, devices, engine);
+            new[] { "burn-data", "--drive", recorder.UniqueId, "--input", input, "--windows-writer" }, out1, err1, devices, engine);
 
         Assert.Equal(1, refused);
         Assert.Contains("--overwrite", err1.ToString());
@@ -1590,7 +1613,7 @@ public sealed class CliIntegrationTests : IDisposable
         // --overwrite as the last argument, which is how the hardware test that caught the dropped switch ran it.
         var (out2, err2) = CreateStringWriters();
         int allowed = await CliCommandRunner.RunAsync(
-            new[] { "burn-data", "--drive", recorder.UniqueId, "--input", input, "--no-verify", "--overwrite" }, out2, err2, devices, engine); // this fake drive cannot read back
+            new[] { "burn-data", "--drive", recorder.UniqueId, "--input", input, "--windows-writer", "--no-verify", "--overwrite" }, out2, err2, devices, engine); // this fake drive cannot read back
 
         Assert.True(allowed == 0, err2.ToString());
         Assert.True(engine.Options!.OverwriteExistingData);

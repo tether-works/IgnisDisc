@@ -99,7 +99,8 @@ public static partial class CliCommandRunner
         bool useDirect = nativeEngineTemplate != null || (!windowsWriter && recorders.Any(r => DirectWritingDefault.Prefers(r.QueryMediaStatus())));
         if (nativeEngineTemplate == null && useDirect && !cmd.IsJson)
         {
-            stdout.WriteLine(DirectWritingDefault.Note + " (--windows-writer uses Windows' writer.)");
+            var preferred = recorders.Select(r => r.QueryMediaStatus()).FirstOrDefault(DirectWritingDefault.Prefers);
+            stdout.WriteLine(DirectWritingDefault.NoteFor(preferred?.MediaType ?? DiscMediaType.Unknown) + " (--windows-writer uses Windows' writer.)");
         }
 
         var validationNative = useDirect ? (nativeEngineTemplate ?? new NativeDataBurnEngine(burnEngine, logDir)) : null;

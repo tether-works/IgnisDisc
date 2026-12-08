@@ -143,7 +143,7 @@ public class DataBurnViewModel : ObservableObject
 
     /// <summary>
     /// Burn with IgnisDisc's own drive commands instead of the Windows writer. Off by default, chosen per burn, and on by
-    /// itself while a DVD-RW is in the drive (<see cref="ApplyDirectDefaultForDisc"/>). Covers
+    /// itself while a disc the direct default covers is in the drive (<see cref="ApplyDirectDefaultForDisc"/>). Covers
     /// blank CD-R, CD-RW, DVD-R, DVD-RW, DVD+R (single and dual layer), DVD+RW, DVD-RAM, and single-layer BD-R and BD-RE so far; other discs are burned by the Windows writer as before. The speed comes from the
     /// drive's own list for the disc, and the disc is always read back afterwards.
     /// </summary>
@@ -194,7 +194,7 @@ public class DataBurnViewModel : ObservableObject
         mediaType is DiscMediaType.BdRe or DiscMediaType.BdReDualLayer or DiscMediaType.BdxlReTripleLayer;
 
     /// <summary>
-    /// Turns direct drive commands on while the disc in the drive is one they suit better (a DVD-RW,
+    /// Turns direct drive commands on while the disc in the drive is one proven with them (CD-R, CD-RW, DVD-R, DVD+R, DVD-RW, DVD+RW,
     /// <see cref="DirectWritingDefault.Prefers"/>) and <paramref name="enabled"/> (the setting) allows it, and back off
     /// for another disc, until the user sets the box.
     /// </summary>

@@ -56,9 +56,9 @@
   <data name="UiSettingsAutomaticallyVerifyMediaAfterBurnCompletion" xml:space="preserve"><value>刻录完成后自动校验介质</value></data>
   <data name="UiSettingsStrictVerifyForceEveryReadFrom" xml:space="preserve"><value>严格校验：强制每次都从光盘读取（慢数倍）</value></data>
   <data name="UiSettingsOffTheCheckForcesTheDrive" xml:space="preserve"><value>关闭：仅在驱动器缓存中可能仍保留刻录数据的位置（开头和最后写入的部分）强制从光盘读取，其余部分按正常速度读取。开启：每次读取都强制从光盘读取。</value></data>
-  <data name="UiSettingsUseDirectDriveCommandsForDVD" xml:space="preserve"><value>对 DVD-RW 使用驱动器直接命令（保持开放以便追加会话）</value></data>
-  <data name="UiSettingsUseDirectDriveCommandsForDVD2" xml:space="preserve"><value>对 DVD-RW 使用驱动器直接命令</value></data>
-  <data name="UiSettingsOnTheBurnScreensTickDirect" xml:space="preserve"><value>开启：只要驱动器中有 DVD-RW，刻录界面会自动勾选“驱动器直接命令”。Windows 自带的刻录程序会把 DVD-RW 格式化为可覆写格式，无法追加会话。您在某个界面上的手动选择始终优先。</value></data>
+  <data name="UiSettingsDirectWritingByDefault" xml:space="preserve"><value>在已验证的光盘上使用驱动器直接命令（CD、DVD）</value></data>
+  <data name="UiSettingsDirectWritingByDefaultName" xml:space="preserve"><value>在已验证的光盘上使用驱动器直接命令</value></data>
+  <data name="UiSettingsDirectWritingByDefaultTip" xml:space="preserve"><value>开启：驱动器中是 CD-R、CD-RW、DVD-R、DVD+R、DVD-RW 或 DVD+RW（双层 DVD 和蓝光除外）时，刻录界面会自动勾选“驱动器直接命令”。这些光盘已在真实驱动器上用它写入并读回一致；Windows 自带的刻录程序会把 DVD-RW 格式化为可覆写格式，无法追加会话。关闭：除非您自己勾选，所有光盘都由 Windows 刻录程序写入。您在某个界面上的手动选择始终优先。</value></data>
   <data name="UiSettingsEjectOpticalDriveTrayWhenBurn" xml:space="preserve"><value>刻录完成后弹出光驱托盘</value></data>
   <data name="UiSettingsTellMeWhenABurnFinishes" xml:space="preserve"><value>刻录结束时通知我（提示音、任务栏按钮闪烁和消息）</value></data>
   <data name="UiSettingsTellMeWhenABurnFinishes2" xml:space="preserve"><value>刻录结束时通知我</value></data>

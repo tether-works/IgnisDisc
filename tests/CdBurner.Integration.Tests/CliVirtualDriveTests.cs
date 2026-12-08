@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
@@ -203,7 +204,9 @@ public sealed class CliVirtualDriveTests : IDisposable
             Assert.True(root.GetProperty("success").GetBoolean());
             Assert.True(root.GetProperty("mediaPresent").GetBoolean());
             Assert.False(root.GetProperty("isBlank").GetBoolean());
-            Assert.Equal(expectedSectors, root.GetProperty("usedSectors").GetInt32());
+            // A DVD-R goes to the direct writer by default, which pads the track to a whole 32 KiB (16-sector) block, as
+            // the real drives do (Lite-On iHAS124, 2026-12-07: 743,774 data sectors + 2).
+            Assert.Equal((expectedSectors + 15) / 16 * 16, root.GetProperty("usedSectors").GetInt32());
             Assert.Equal(1, root.GetProperty("sessionCount").GetInt32());
         }
 
@@ -237,9 +240,19 @@ public sealed class CliVirtualDriveTests : IDisposable
         {
             var root = ripDoc.RootElement;
             Assert.True(root.GetProperty("success").GetBoolean());
-            Assert.Equal(expectedSectors, root.GetProperty("sectorsRead").GetInt32());
+            Assert.Equal((expectedSectors + 15) / 16 * 16, root.GetProperty("sectorsRead").GetInt32());
         }
-        Assert.Equal(File.ReadAllBytes(isoPath), File.ReadAllBytes(rippedIso));
+        // The rip reads the whole track: the image byte for byte, then the writer's zero padding, whose last sector carries
+        // the image's closing UDF anchor (tag 2) moved to the new end of the track so the disc stays valid UDF.
+        var isoBytes = File.ReadAllBytes(isoPath);
+        var rippedBytes = File.ReadAllBytes(rippedIso);
+        int paddedSectors = (expectedSectors + 15) / 16 * 16;
+        Assert.Equal((long)paddedSectors * 2048, rippedBytes.LongLength);
+        Assert.Equal(isoBytes, rippedBytes.AsSpan(0, isoBytes.Length).ToArray());
+        byte[] lastSector = rippedBytes[((paddedSectors - 1) * 2048)..];
+        Assert.All(rippedBytes.AsSpan(isoBytes.Length, (paddedSectors - 1) * 2048 - isoBytes.Length).ToArray(), b => Assert.Equal(0, b));
+        Assert.Equal(2, BinaryPrimitives.ReadUInt16LittleEndian(lastSector));
+        Assert.Equal((uint)(paddedSectors - 1), BinaryPrimitives.ReadUInt32LittleEndian(lastSector[12..]));
 
         var (ejectCode, ejectOut, ejectErr) = await RunCliProcessAsync(
             "virtual-eject", "--drive", "VDRV-01", "--virtual-state", stateDir, "--json");

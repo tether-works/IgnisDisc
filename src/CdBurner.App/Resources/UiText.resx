@@ -56,9 +56,9 @@
   <data name="UiSettingsAutomaticallyVerifyMediaAfterBurnCompletion" xml:space="preserve"><value>Automatically verify media after burn completion</value></data>
   <data name="UiSettingsStrictVerifyForceEveryReadFrom" xml:space="preserve"><value>Strict verify: force every read from the disc (several times slower)</value></data>
   <data name="UiSettingsOffTheCheckForcesTheDrive" xml:space="preserve"><value>Off: the check forces the drive to read the disc itself only where its memory could still hold burn data (the start and the last part written) and reads the rest at normal speed. On: every read is forced.</value></data>
-  <data name="UiSettingsUseDirectDriveCommandsForDVD" xml:space="preserve"><value>Use direct drive commands for DVD-RW (keeps it open for more sessions)</value></data>
-  <data name="UiSettingsUseDirectDriveCommandsForDVD2" xml:space="preserve"><value>Use direct drive commands for DVD-RW</value></data>
-  <data name="UiSettingsOnTheBurnScreensTickDirect" xml:space="preserve"><value>On: the burn screens tick Direct drive commands by themselves while a DVD-RW is in the drive. Windows' own writer formats every DVD-RW for overwriting and cannot add a session to it. Your own tick on a screen always wins.</value></data>
+  <data name="UiSettingsDirectWritingByDefault" xml:space="preserve"><value>Use direct drive commands where proven (CD, DVD)</value></data>
+  <data name="UiSettingsDirectWritingByDefaultName" xml:space="preserve"><value>Use direct drive commands where proven</value></data>
+  <data name="UiSettingsDirectWritingByDefaultTip" xml:space="preserve"><value>On: the burn screens tick Direct drive commands by themselves for a CD-R, CD-RW, DVD-R, DVD+R, DVD-RW or DVD+RW (not dual-layer DVDs or Blu-ray). These discs have been written with them on real drives and read back identical; Windows' own writer formats every DVD-RW for overwriting and cannot add a session to it. Off: every disc goes to Windows' writer unless you tick the box. Your own tick on a screen always wins.</value></data>
   <data name="UiSettingsEjectOpticalDriveTrayWhenBurn" xml:space="preserve"><value>Eject optical drive tray when burn completes</value></data>
   <data name="UiSettingsTellMeWhenABurnFinishes" xml:space="preserve"><value>Tell me when a burn finishes (sound, flashing taskbar button and a message)</value></data>
   <data name="UiSettingsTellMeWhenABurnFinishes2" xml:space="preserve"><value>Tell me when a burn finishes</value></data>
