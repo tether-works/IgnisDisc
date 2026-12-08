@@ -1197,6 +1197,9 @@ public static partial class PhysicalSectorReader
     private const int AudioWithC2_296Size = OpticalConstants.RawSectorSize + C2Block296Bytes;
     private const int CacheFlushSectors = 1024; // ~2.4 MB: larger than the read cache of typical consumer drives
 
+    /// <summary>Sectors read by the C2 probe: the same burst size as the rip, so a drive that only fails longer reads is caught.</summary>
+    public const int C2ProbeSectors = ChunkSectors;
+
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, MmcWriteCapabilityProbe> WriteCapabilitiesCache =
         new(StringComparer.OrdinalIgnoreCase);
 
@@ -1393,7 +1396,8 @@ public static partial class PhysicalSectorReader
 
     /// <summary>
     /// True if the drive returns C2 error pointers for audio reads (trying 294-byte C2 first, then 296-byte C2 + block error).
-    /// Probed once per volume with a single READ CD at <paramref name="probeLba"/> (an audio sector); requires SCSI pass-through.
+    /// Probed once per volume with one <see cref="C2ProbeSectors"/>-sector READ CD per layout from <paramref name="probeLba"/>
+    /// (audio sectors that are not in the drive's cache, ideally away from the track start); requires SCSI pass-through.
     /// </summary>
     public static bool ProbeC2Support(string volumePath, int probeLba)
     {
@@ -1436,18 +1440,23 @@ public static partial class PhysicalSectorReader
 
     internal static C2ErrorMode ProbeC2Mode(IScsiTransport transport, int probeLba)
     {
-        byte[] buffer = new byte[AudioWithC2_296Size];
+        // Probe with the same multi-sector READ CD the rip issues: some drives answer a C2 layout for one sector but
+        // fail every longer read with it (the Lite-On iHAS124 returns 3/11/05 after about 7 s for any 294-byte read of
+        // two or more sectors, yet reads the 296-byte layout at full speed).
+        byte[] buffer = new byte[C2ProbeSectors * AudioWithC2_296Size];
 
-        byte[] cdb294 = MmcCommandBuilder.BuildReadCdCdb(probeLba, 1, SectorTypeCdda, ReadCdUserDataWithC2_294);
-        var res294 = transport.ExecuteCommand(cdb294, buffer.AsSpan(0, AudioWithC2_294Size), ScsiPassThroughNative.SCSI_IOCTL_DATA_IN, CommandTimeout);
-        if (res294.IsSuccess && res294.DataTransferLength >= AudioWithC2_294Size)
+        int size294 = C2ProbeSectors * AudioWithC2_294Size;
+        byte[] cdb294 = MmcCommandBuilder.BuildReadCdCdb(probeLba, C2ProbeSectors, SectorTypeCdda, ReadCdUserDataWithC2_294);
+        var res294 = transport.ExecuteCommand(cdb294, buffer.AsSpan(0, size294), ScsiPassThroughNative.SCSI_IOCTL_DATA_IN, CommandTimeout);
+        if (res294.IsSuccess && res294.DataTransferLength >= size294)
         {
             return C2ErrorMode.Mode294;
         }
 
-        byte[] cdb296 = MmcCommandBuilder.BuildReadCdCdb(probeLba, 1, SectorTypeCdda, ReadCdUserDataWithC2_296);
-        var res296 = transport.ExecuteCommand(cdb296, buffer.AsSpan(0, AudioWithC2_296Size), ScsiPassThroughNative.SCSI_IOCTL_DATA_IN, CommandTimeout);
-        if (res296.IsSuccess && res296.DataTransferLength >= AudioWithC2_296Size)
+        int size296 = C2ProbeSectors * AudioWithC2_296Size;
+        byte[] cdb296 = MmcCommandBuilder.BuildReadCdCdb(probeLba, C2ProbeSectors, SectorTypeCdda, ReadCdUserDataWithC2_296);
+        var res296 = transport.ExecuteCommand(cdb296, buffer.AsSpan(0, size296), ScsiPassThroughNative.SCSI_IOCTL_DATA_IN, CommandTimeout);
+        if (res296.IsSuccess && res296.DataTransferLength >= size296)
         {
             return C2ErrorMode.Mode296;
         }
@@ -1500,7 +1509,8 @@ public static partial class PhysicalSectorReader
 
     /// <summary>
     /// Reads raw audio sectors with C2 error pointers over an <see cref="IScsiTransport"/>, supporting Mode 294 and
-    /// Mode 296 (header and Pioneer footer layouts) with automatic fallback from Mode 294 to Mode 296.
+    /// Mode 296 (header and Pioneer footer layouts). When a multi-sector read fails, or the drive refuses the layout,
+    /// the other layout is tried once on the same sectors before the failure is narrowed down to one unreadable sector.
     /// </summary>
     public static Task<RipOperationResult> ReadAudioWithC2Async(
         IScsiTransport transport,
@@ -1522,7 +1532,7 @@ public static partial class PhysicalSectorReader
             cancellationToken);
     }
 
-    private static async Task<RipOperationResult> ReadAudioWithC2CoreAsync(
+    internal static async Task<RipOperationResult> ReadAudioWithC2CoreAsync(
         IScsiTransport transport,
         int startLba,
         int sectorCount,
@@ -1535,7 +1545,7 @@ public static partial class PhysicalSectorReader
         byte[] buffer = new byte[ChunkSectors * AudioWithC2_296Size];
         int readCount = 0;
         C2ErrorMode activeMode = initialMode ?? C2ErrorMode.Mode294;
-        bool canFallbackTo296 = initialMode == null;
+        bool otherLayoutTried = false;
 
         (string? Error, bool ModeUnsupported) ReadChunk(int lba, int count, C2ErrorMode mode)
         {
@@ -1570,14 +1580,20 @@ public static partial class PhysicalSectorReader
             int chunk = Math.Min(ChunkSectors, sectorCount - readCount);
 
             var (chunkError, modeUnsupported) = ReadChunk(lba, chunk, activeMode);
-            if (chunkError != null && readCount == 0 && activeMode == C2ErrorMode.Mode294 && canFallbackTo296 && modeUnsupported)
+            if (chunkError != null && !otherLayoutTried && (chunk > 1 || modeUnsupported))
             {
-                canFallbackTo296 = false;
-                var fallback = ReadChunk(lba, chunk, C2ErrorMode.Mode296);
-                if (fallback.Error == null || !fallback.ModeUnsupported)
+                // Before treating the chunk as damaged, try the other C2 layout once per call: a drive may refuse a
+                // layout outright, or (like the Lite-On iHAS124 with the 294-byte layout) read it for one sector and
+                // fail every longer read with a medium error. The probe cannot always see that, because a read the
+                // drive answers from its cache succeeds. Without this, every 16-sector chunk cost a ~7 s failure and
+                // then 16 one-sector reads: about two sectors a second.
+                otherLayoutTried = true;
+                C2ErrorMode other = activeMode == C2ErrorMode.Mode294 ? C2ErrorMode.Mode296 : C2ErrorMode.Mode294;
+                var fallback = ReadChunk(lba, chunk, other);
+                if (fallback.Error == null || (modeUnsupported && !fallback.ModeUnsupported))
                 {
-                    activeMode = C2ErrorMode.Mode296;
-                    onModeDetected?.Invoke(C2ErrorMode.Mode296);
+                    activeMode = other;
+                    onModeDetected?.Invoke(other);
                     chunkError = fallback.Error;
                 }
             }

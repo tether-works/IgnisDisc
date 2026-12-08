@@ -108,6 +108,44 @@ public class DiscHealthScannerTests
     }
 
     [Fact]
+    public void ADriveFailingMultiSector294Reads_IsScannedWithThe296Layout_WithoutSplittingRuns()
+    {
+        // The Lite-On iHAS124 fails every multi-sector READ CD in the 294-byte C2 layout (3/11/05 after ~7 s) but
+        // reads one sector at a time, so the scan crawled sector by sector. The 296-byte layout reads whole runs.
+        var drive = BurnedDisc();
+        drive.FailsMultiSector294C2Reads = true;
+        drive.MarginalBadReads = int.MaxValue;
+        drive.MarginalLbas.UnionWith([320, 450]);
+        int before = drive.ReadCdLog.Count; // the burn's own read-back check is in the log too
+
+        var report = new DiscHealthScanner(drive).Scan();
+        var scanReads = drive.ReadCdLog.Skip(before).ToList();
+
+        Assert.True(report.C2Available);
+        Assert.Equal(DiscHealthVerdict.Weak, report.Verdict);
+        Assert.Equal(2, report.FlaggedSectors);
+        Assert.Equal(0, report.UnreadableSectors);
+        Assert.Equal(1, drive.FailedMultiSector294C2Reads);
+        Assert.DoesNotContain(scanReads, entry => entry.Count == 1);
+        Assert.Equal((300 + 23) / 24 * 2, scanReads.Count); // one READ CD per run of each track (the refused one is not logged)
+    }
+
+    [Fact]
+    public void ADriveWithOnlyThe296Layout_ReportsWeakSectors()
+    {
+        var drive = BurnedDisc();
+        drive.C2Mode = SimulatedC2Mode.Mode296Header;
+        drive.MarginalBadReads = int.MaxValue;
+        drive.MarginalLbas.Add(100);
+
+        var report = new DiscHealthScanner(drive).Scan();
+
+        Assert.True(report.C2Available);
+        Assert.Equal(1, report.FlaggedSectors);
+        Assert.Equal(0, report.UnreadableSectors);
+    }
+
+    [Fact]
     public void ReadsStayInsideWhatAUsbBridgePasses()
     {
         var drive = BurnedDisc();

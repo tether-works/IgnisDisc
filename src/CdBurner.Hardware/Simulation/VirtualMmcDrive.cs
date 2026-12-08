@@ -417,6 +417,24 @@ public sealed class VirtualMmcDrive : IScsiTransport
     /// <summary>READ CD commands that asked for C2 error pointers.</summary>
     public int C2ReadCommands { get; private set; }
 
+    /// <summary>
+    /// Like the Lite-On iHAS124 (SATA, firmware CL9E, 2026-12-07): the drive accepts both C2 layouts, but a READ CD
+    /// with the 294-byte layout for more than one sector fails with 3/11/05 (after about 7 s on the real drive) unless
+    /// every sector is still in the drive's read-ahead cache (<see cref="C2BurstReadAheadSectors"/> past the last
+    /// successful READ CD). One-sector 294-byte reads and the 296-byte layout (<see cref="C2Mode"/>, Pioneer footer if
+    /// <see cref="C2Mode"/> is <see cref="SimulatedC2Mode.Mode294"/>) work.
+    /// </summary>
+    public bool FailsMultiSector294C2Reads { get; set; }
+
+    /// <summary>Sectors past the last successful READ CD that <see cref="FailsMultiSector294C2Reads"/> treats as cached.</summary>
+    public int C2BurstReadAheadSectors { get; set; } = 64;
+
+    /// <summary>Multi-sector 294-byte C2 reads refused because of <see cref="FailsMultiSector294C2Reads"/>.</summary>
+    public int FailedMultiSector294C2Reads { get; private set; }
+
+    private int _c2CacheStart = int.MinValue;
+    private int _c2CacheEnd = int.MinValue;
+
     private readonly Dictionary<int, int> _marginalReads = new();
 
     /// <summary>The recorded disc returns no CD-Text although a CD-Text lead-in was sent.</summary>
@@ -2122,12 +2140,23 @@ public sealed class VirtualMmcDrive : IScsiTransport
         if (withC2)
         {
             if (RejectsC2Pointers ||
-                (C2Mode == SimulatedC2Mode.Mode294 && errorFlags != 1) ||
-                (C2Mode != SimulatedC2Mode.Mode294 && errorFlags != 2))
+                (!FailsMultiSector294C2Reads && C2Mode == SimulatedC2Mode.Mode294 && errorFlags != 1) ||
+                (!FailsMultiSector294C2Reads && C2Mode != SimulatedC2Mode.Mode294 && errorFlags != 2))
             {
                 return Sense(0x05, 0x24, 0x00);
             }
+
+            if (FailsMultiSector294C2Reads && errorFlags == 1 && count > 1 &&
+                !(lba >= _c2CacheStart && (long)lba + count <= _c2CacheEnd))
+            {
+                FailedMultiSector294C2Reads++;
+                _c2CacheStart = _c2CacheEnd = int.MinValue; // the real drive was slow to read anything after this
+                return Sense(0x03, 0x11, 0x05);
+            }
         }
+        SimulatedC2Mode c2Layout = errorFlags == 1
+            ? SimulatedC2Mode.Mode294
+            : (C2Mode == SimulatedC2Mode.Mode294 ? SimulatedC2Mode.Mode296PioneerFooter : C2Mode);
         if (subChannel != 0 && (RejectsReadCdSubChannel || subChannel != MmcCommandBuilder.ReadCdSubChannelFormattedQ))
         {
             return Sense(0x05, 0x24, 0x00);
@@ -2213,6 +2242,12 @@ public sealed class VirtualMmcDrive : IScsiTransport
             SubChannelReadCdCommands++;
         }
         _lastReadAudioLba = lba + count - 1;
+        if (!(errorFlags == 1 && count > 1))
+        {
+            // Reads the drive serves from the disc fill its read-ahead; a 294-byte burst answered from that cache does not.
+            _c2CacheStart = lba;
+            _c2CacheEnd = lba + count + Math.Max(0, C2BurstReadAheadSectors);
+        }
 
         Span<byte> audio = Span<byte>.Empty;
         if (withMain)
@@ -2279,7 +2314,7 @@ public sealed class VirtualMmcDrive : IScsiTransport
                     int c2Offset = i * stride + mainBytes;
                     const int bitmapIndex = 200 / 8;
                     const byte errorBit = 0x80; // the byte the drive could not correct
-                    switch (C2Mode)
+                    switch (c2Layout)
                     {
                         case SimulatedC2Mode.Mode294:
                             destination[c2Offset + bitmapIndex] = errorBit;

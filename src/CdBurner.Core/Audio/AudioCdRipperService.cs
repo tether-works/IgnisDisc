@@ -781,8 +781,11 @@ public class AudioCdRipperService
         long totalSectorsToRip = tracksToRip.Sum(t => (long)t.SectorCount);
         byte[] silence = new byte[OpticalConstants.RawSectorSize];
 
+        // Probe C2 support in the middle of the first track: earlier reads (gap detection) can leave its start in the
+        // drive's cache, and a drive answers a cached sector even with a C2 layout it cannot read from the disc.
+        int c2ProbeLba = audioOrder[0].StartLba + Math.Max(0, audioOrder[0].SectorCount / 2 - 32);
         ISecureAudioReader? secureReader =
-            options.SecureMode && engine is ISecureAudioReader candidate && candidate.SupportsC2ErrorPointers(recorder, audioOrder[0].StartLba)
+            options.SecureMode && engine is ISecureAudioReader candidate && candidate.SupportsC2ErrorPointers(recorder, c2ProbeLba)
                 ? candidate
                 : null;
         bool hasRecoverySession = options.RepairFromRecoverySession
