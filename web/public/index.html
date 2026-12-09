@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; font-src 'self'; img-src 'self';" />
   <title>IgnisDisc Optical Studio — Windows CD/DVD Burner, Audio CD Ripper &amp; Archiver</title>
-  <meta name="description" content="IgnisDisc Optical Studio (v1.18): free, open-source Windows 10/11 desktop app and command-line tool for burning data, audio and DVD-Video discs (ISO 9660 / Joliet / UDF, El Torito, menus and subtitles), ripping audio CDs with C2 error pointers and AccurateRip, and multi-disc archives with SHA-256 manifests and PAR2 recovery data." />
+  <meta name="description" content="IgnisDisc Optical Studio (v1.19): free, open-source Windows 10/11 desktop app and command-line tool for burning data, audio and DVD-Video discs (ISO 9660 / Joliet / UDF, El Torito, menus and subtitles), ripping audio CDs with C2 error pointers and AccurateRip, and multi-disc archives with SHA-256 manifests and PAR2 recovery data." />
   <link rel="icon" type="image/x-icon" href="/assets/IgnisDisc.ico" />
-  <link rel="stylesheet" href="/styles.css?v=1.18" />
+  <link rel="stylesheet" href="/styles.css?v=1.19" />
 </head>
 <body>
   <!-- Top Bar -->
@@ -19,7 +19,7 @@
         <span>IgnisDisc Optical Studio</span>
       </div>
       <div class="telemetry-meta">
-        <div class="telemetry-cell">REV: <span id="navVersion">v1.18</span></div>
+        <div class="telemetry-cell">REV: <span id="navVersion">v1.19</span></div>
         <div class="telemetry-cell">TARGET: <strong>WIN10/11 x64 (.NET 10)</strong></div>
         <div class="telemetry-cell">LICENSE: <strong>GPL-3.0-OR-LATER</strong></div>
         <div class="telemetry-cell">SRC: <a id="navGithubLink" href="https://github.com/tether-works/IgnisDisc" target="_blank" rel="noopener">GITHUB</a></div>
@@ -39,15 +39,15 @@
 
         <!-- Download & Verification Block -->
         <div class="action-bar" id="download">
-          <a id="btnDownloadSetup" href="https://github.com/tether-works/IgnisDisc/releases/download/v1.18/IgnisDisc-Setup.exe" class="btn-hardware">
+          <a id="btnDownloadSetup" href="https://github.com/tether-works/IgnisDisc/releases/download/v1.19/IgnisDisc-Setup.exe" class="btn-hardware">
             <span>Download Installer (IgnisDisc-Setup.exe)</span>
             <span>·</span>
-            <span class="dl-sub">v1.18 · 84.4 MB</span>
+            <span class="dl-sub">v1.19 · 85.2 MiB</span>
           </a>
-          <a id="btnDownloadPortable" href="https://github.com/tether-works/IgnisDisc/releases/download/v1.18/IgnisDisc-Portable-win-x64.zip" class="btn-hardware btn-hardware-secondary">
+          <a id="btnDownloadPortable" href="https://github.com/tether-works/IgnisDisc/releases/download/v1.19/IgnisDisc-Portable-win-x64.zip" class="btn-hardware btn-hardware-secondary">
             <span>Portable .zip</span>
             <span>·</span>
-            <span class="dl-sub">v1.18 · 83.8 MB</span>
+            <span class="dl-sub">v1.19 · 84.6 MiB</span>
           </a>
         </div>
 
@@ -89,13 +89,13 @@
           </div>
           <div class="digest-row">
             <span class="digest-label">IgnisDisc-Setup.exe</span>
-            <code id="hashSetup">947B6BE33E1767338AA8A06F0214017DA1C2EB7695DE727F16C254D99C402311</code>
-            <button type="button" class="btn-copy" data-copy="947B6BE33E1767338AA8A06F0214017DA1C2EB7695DE727F16C254D99C402311">[ COPY ]</button>
+            <code id="hashSetup">8337E0C16E4CB192018829138910B5CE21DD9F4098F495738D3FB186653C4F0C</code>
+            <button type="button" class="btn-copy" data-copy="8337E0C16E4CB192018829138910B5CE21DD9F4098F495738D3FB186653C4F0C">[ COPY ]</button>
           </div>
           <div class="digest-row">
             <span class="digest-label">IgnisDisc-Portable-win-x64.zip</span>
-            <code id="hashPortable">719F0E960B72781E47E2D9265A902B31596678AF3733FBA106540ACFAB310E81</code>
-            <button type="button" class="btn-copy" data-copy="719F0E960B72781E47E2D9265A902B31596678AF3733FBA106540ACFAB310E81">[ COPY ]</button>
+            <code id="hashPortable">E6039BFE43390EEB6D33B159AA009F117774C048C83D4692D701357330385231</code>
+            <button type="button" class="btn-copy" data-copy="E6039BFE43390EEB6D33B159AA009F117774C048C83D4692D701357330385231">[ COPY ]</button>
           </div>
         </div>
       </div>
@@ -126,7 +126,7 @@
 
 PS C:\&gt; ignisdisc-cli.exe media-info --drive H: --json
 {
-  "engine": "IgnisDisc v1.18 (GPL-3.0-or-later, https://ignisdisc.tetherworks.dev)",
+  "engine": "IgnisDisc v1.19 (GPL-3.0-or-later, https://ignisdisc.tetherworks.dev)",
   "success": true,
   ...
   "vendorId": "HL-DT-ST",
@@ -537,7 +537,7 @@ PS C:\&gt; ignisdisc-cli.exe burn-audio --drive H: --tracks album\album.cue --da
     <!-- Footer Strip -->
     <footer class="datasheet-footer">
       <div>
-        <strong>IgnisDisc v1.18</strong> · Published by <a href="https://tetherworks.dev">tetherworks</a> · GPL-3.0-or-later License · Zero Telemetry, Zero Cookies, Zero Third-Party Requests
+        <strong>IgnisDisc v1.19</strong> · Published by <a href="https://tetherworks.dev">tetherworks</a> · GPL-3.0-or-later License · Zero Telemetry, Zero Cookies, Zero Third-Party Requests
       </div>
       <div class="footer-links">
         <a href="#download">DOWNLOAD</a>
@@ -549,6 +549,6 @@ PS C:\&gt; ignisdisc-cli.exe burn-audio --drive H: --tracks album\album.cue --da
     </footer>
   </main>
 
-  <script src="/app.js?v=1.18"></script>
+  <script src="/app.js?v=1.19"></script>
 </body>
 </html>
