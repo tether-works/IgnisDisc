@@ -1571,7 +1571,8 @@ public sealed class DvdVideoAuthoringService
 
         double durationSec = initialDurationSeconds;
         long lastReportTick = 0;
-        long lastOutput = Stopwatch.GetTimestamp(); // any line from FFmpeg; read by the watchdog below
+        TimeProvider watchdogClock = FfmpegWatchdogClockOverride.Value ?? TimeProvider.System;
+        long lastOutput = watchdogClock.GetTimestamp(); // any line from FFmpeg; read by the watchdog below
         bool stalled = false;
         long throttleTicks = Stopwatch.Frequency / 4; // Max 4 UI updates per second
 
@@ -1631,7 +1632,7 @@ public sealed class DvdVideoAuthoringService
 
         void ProcessFfmpegLine(string line)
         {
-            Interlocked.Exchange(ref lastOutput, Stopwatch.GetTimestamp());
+            Interlocked.Exchange(ref lastOutput, watchdogClock.GetTimestamp());
             if (durationSec <= 0 && line.Contains("Duration:", StringComparison.Ordinal))
             {
                 var durMatch = FfmpegDurationRegex.Match(line);
@@ -1688,7 +1689,7 @@ public sealed class DvdVideoAuthoringService
                 while (!watchdogStop.IsCancellationRequested && !HasExitedSafe(proc))
                 {
                     await Task.Delay(pollInterval, watchdogStop.Token).ConfigureAwait(false);
-                    if (Stopwatch.GetElapsedTime(Interlocked.Read(ref lastOutput)) > noOutputTimeout && !HasExitedSafe(proc))
+                    if (watchdogClock.GetElapsedTime(Interlocked.Read(ref lastOutput)) > noOutputTimeout && !HasExitedSafe(proc))
                     {
                         Volatile.Write(ref stalled, true);
                         CdBurner.Core.Utilities.ProcessAndFileCleanup.KillTreeAndWait(proc);
@@ -1759,6 +1760,9 @@ public sealed class DvdVideoAuthoringService
 
     /// <summary>Per-async-flow override for <see cref="FfmpegNoOutputTimeout"/> in tests.</summary>
     internal static readonly AsyncLocal<TimeSpan?> FfmpegNoOutputTimeoutOverride = new();
+
+    /// <summary>Per-async-flow clock for exercising the watchdog without racing subprocess startup in tests.</summary>
+    internal static readonly AsyncLocal<TimeProvider?> FfmpegWatchdogClockOverride = new();
 
     private static double ParseHms(Match match)
     {

@@ -183,45 +183,46 @@ public sealed class ExternalToolCleanupTests : IDisposable
             "    echo(%LASTARG%",
             "    echo(%SUBIDX%",
             "  )",
+            "  echo partial output> \"%LASTARG%\"",
             $"  echo started> \"{startedFlag}\"",
             "  echo frame=1 1>&2",
-            "  (ping -n 30 127.0.0.1 >nul) > \"%LASTARG%\"",
+            "  ping -n 60 127.0.0.1 >nul",
             "  exit /b 0",
             ")",
             "echo   Duration: 00:01:00.00, start: 0.000000, bitrate: 1000 kb/s 1>&2",
             "exit /b 0"));
 
-        DvdVideoAuthoringService.FfmpegNoOutputTimeoutOverride.Value = TimeSpan.FromMilliseconds(1500);
+        using var cts = new CancellationTokenSource();
+        var service = new DvdVideoAuthoringService();
+        var options = new DvdAuthoringOptions
+        {
+            AutoCreatePlayMenu = false,
+            UseFfmpegWhenAvailable = true,
+            CustomFfmpegPath = fakeFfmpeg
+        };
+
+        // This exercises caller cancellation rather than the silence watchdog. In particular a short
+        // watchdog must not be able to kill the stand-in before the startup marker appears.
+        Task<DvdAuthoringResult> authorTask = service.AuthorAsync(movie, outputDir, options, cancellationToken: cts.Token);
         try
         {
-            using var cts = new CancellationTokenSource();
-            var service = new DvdVideoAuthoringService();
-            var options = new DvdAuthoringOptions
-            {
-                AutoCreatePlayMenu = false,
-                UseFfmpegWhenAvailable = true,
-                CustomFfmpegPath = fakeFfmpeg
-            };
-
-            Task<DvdAuthoringResult> authorTask = service.AuthorAsync(movie, outputDir, options, cancellationToken: cts.Token);
-
-            await WaitForFlagAsync(startedFlag);
-            cts.Cancel();
-
-            Exception ex = await Record.ExceptionAsync(() => authorTask);
-            Assert.IsAssignableFrom<OperationCanceledException>(ex);
-
+            await WaitForTranscodeAsync(WaitForFlagAsync(startedFlag, timeoutMs: 30_000), authorTask);
             string[] logged = File.ReadAllLines(pathsLog);
             string tempVob = logged[0].Trim();
             string subIdx = logged[1].Trim();
             string subDir = Path.GetDirectoryName(subIdx)!;
+            Assert.True(File.Exists(tempVob), "Stand-in must create partial VOB before cancellation.");
+            Assert.True(Directory.Exists(subDir), "Authoring must stage subtitles before cancellation.");
 
+            cts.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                () => authorTask.WaitAsync(TimeSpan.FromSeconds(15)));
             Assert.False(File.Exists(tempVob), $"Temp VOB leaked: {tempVob}");
             Assert.False(Directory.Exists(subDir), $"Temp subtitle dir leaked: {subDir}");
         }
         finally
         {
-            DvdVideoAuthoringService.FfmpegNoOutputTimeoutOverride.Value = null;
+            await StopTranscodeFixtureAsync(cts, authorTask);
         }
     }
 
@@ -252,17 +253,21 @@ public sealed class ExternalToolCleanupTests : IDisposable
             "goto loop",
             ":done",
             "if \"%IS_TRANSCODE%\"==\"1\" (",
+            "  echo partial output> \"%LASTARG%\"",
             $"  >> \"{pathsLog}\" echo(%LASTARG%^|%SUBIDX%",
-            "  echo frame=1 1>&2",
-            "  (ping -n 30 127.0.0.1 >nul) > \"%LASTARG%\"",
+            "  echo frame=1 time=00:00:01.00 1>&2",
+            "  ping -n 60 127.0.0.1 >nul",
             "  exit /b 0",
             ")",
             "echo   Duration: 00:01:00.00, start: 0.000000, bitrate: 1000 kb/s 1>&2",
             "exit /b 0"));
 
-        DvdVideoAuthoringService.// The stand-in prints one line once it has logged its paths, which restarts the silence clock; the timeout
-        // is long enough that a slow process start on a busy machine cannot trip it before that line.
-        FfmpegNoOutputTimeoutOverride.Value = TimeSpan.FromMilliseconds(1000);
+        var clock = new TranscodeFixtureClock();
+        var progressed = new TranscodeProgressSignal();
+        using var cts = new CancellationTokenSource();
+        DvdVideoAuthoringService.FfmpegNoOutputTimeoutOverride.Value = TimeSpan.FromMilliseconds(100);
+        DvdVideoAuthoringService.FfmpegWatchdogClockOverride.Value = clock;
+        Task<DvdAuthoringResult>? authorTask = null;
         try
         {
             var service = new DvdVideoAuthoringService();
@@ -273,10 +278,30 @@ public sealed class ExternalToolCleanupTests : IDisposable
                 CustomFfmpegPath = fakeFfmpeg
             };
 
-            DvdAuthoringResult result = await service.AuthorAsync(movie, outputDir, options);
+            authorTask = service.AuthorAsync(movie, outputDir, options, progressed, cts.Token);
+            // The first attempt uses subtitles. A failed attempt is retried without them.
+            // Each attempt must reach its own output checkpoint before we induce silence.
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                await WaitForTranscodeAsync(progressed.WaitForNextAsync(), authorTask);
+                string[] recorded = File.ReadLines(pathsLog).ElementAt(attempt).Split('|');
+                Assert.True(File.Exists(recorded[0]), "Stand-in must create partial VOB before watchdog advances.");
+                if (attempt == 0)
+                {
+                    Assert.True(recorded.Length > 1 && Directory.Exists(Path.GetDirectoryName(recorded[1])),
+                        "Authoring must stage subtitles before the first watchdog advances.");
+                }
+                else
+                {
+                    Assert.True(recorded.Length < 2 || string.IsNullOrWhiteSpace(recorded[1]),
+                        "Fallback must run without subtitles.");
+                }
+                clock.Advance(TimeSpan.FromSeconds(1));
+            }
 
+            DvdAuthoringResult result = await authorTask.WaitAsync(TimeSpan.FromSeconds(15));
             Assert.False(result.Success);
-            Assert.Contains(result.LogNotes, n => n.Contains("printed nothing", StringComparison.OrdinalIgnoreCase));
+            Assert.Equal(2, result.LogNotes.Count(n => n.Contains("printed nothing", StringComparison.OrdinalIgnoreCase)));
 
             foreach (string line in File.ReadAllLines(pathsLog))
             {
@@ -290,7 +315,61 @@ public sealed class ExternalToolCleanupTests : IDisposable
         }
         finally
         {
+            DvdVideoAuthoringService.FfmpegWatchdogClockOverride.Value = null;
             DvdVideoAuthoringService.FfmpegNoOutputTimeoutOverride.Value = null;
+            if (authorTask is not null)
+            {
+                await StopTranscodeFixtureAsync(cts, authorTask);
+            }
+        }
+    }
+
+    private static async Task WaitForTranscodeAsync(Task started, Task<DvdAuthoringResult> authorTask)
+    {
+        if (await Task.WhenAny(started, authorTask) == authorTask && !started.IsCompletedSuccessfully)
+        {
+            DvdAuthoringResult early = await authorTask;
+            Assert.Fail("Authoring ended before the fixture reached transcoding: " + string.Join(" | ", early.LogNotes));
+        }
+        await started;
+    }
+
+    private static async Task StopTranscodeFixtureAsync(CancellationTokenSource cts, Task<DvdAuthoringResult> authorTask)
+    {
+        if (!authorTask.IsCompleted)
+        {
+            cts.Cancel();
+            try { await authorTask.WaitAsync(TimeSpan.FromSeconds(15)); }
+            catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
+        }
+    }
+
+    private sealed class TranscodeFixtureClock : TimeProvider
+    {
+        private long _timestamp;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => Interlocked.Read(ref _timestamp);
+        public void Advance(TimeSpan duration) => Interlocked.Add(ref _timestamp, duration.Ticks);
+    }
+
+    private sealed class TranscodeProgressSignal : IProgress<(double Percent, string Status)>
+    {
+        private readonly System.Threading.Channels.Channel<bool> _seen =
+            System.Threading.Channels.Channel.CreateUnbounded<bool>();
+
+        public async Task WaitForNextAsync()
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            await _seen.Reader.ReadAsync(deadline.Token);
+        }
+
+        public void Report((double Percent, string Status) value)
+        {
+            // Initial phase notification is at 12%; only consumed FFmpeg progress raises it.
+            if (value.Percent > 12.0 && value.Status.StartsWith("Transcoding Title ", StringComparison.Ordinal))
+            {
+                _seen.Writer.TryWrite(true);
+            }
         }
     }
 
