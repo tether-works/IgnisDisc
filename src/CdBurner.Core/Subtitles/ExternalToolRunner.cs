@@ -59,7 +59,7 @@ public sealed class ProcessToolRunner : IExternalToolRunner
         }
 
         // Conversions run for an hour on every core; below normal keeps the rest of the PC responsive.
-        CdBurner.Core.Utilities.BackgroundPriority.TryLower(process);
+        CdBurner.Core.Utilities.BackgroundPriority.LowerTool(process);
 
         object lineLock = new();
         Task outTask = DrainLinesAsync(process.StandardOutput, onOutputLine, lineLock, cancellationToken);

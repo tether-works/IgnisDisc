@@ -17,6 +17,8 @@ public sealed class MultiDriveTargetItem : ObservableObject
     private bool _isSelected;
     private MultiDriveBurnStatus _status = MultiDriveBurnStatus.Pending;
     private double _progressPercent;
+    private readonly object _runLock = new();
+    private bool _runFinished;
     private string _statusText = "Ready";
     private bool _isBusy;
     private CancellationTokenSource? _driveCts;
@@ -94,6 +96,11 @@ public sealed class MultiDriveTargetItem : ObservableObject
 
     internal CancellationToken BeginRun(CancellationToken masterToken)
     {
+        lock (_runLock)
+        {
+            _runFinished = false;
+        }
+
         _driveCts?.Dispose();
         _driveCts = CancellationTokenSource.CreateLinkedTokenSource(masterToken);
         Status = MultiDriveBurnStatus.Running;
@@ -103,7 +110,25 @@ public sealed class MultiDriveTargetItem : ObservableObject
         return _driveCts.Token;
     }
 
-    internal void UpdateFrom(MultiDriveProgressUpdate update)
+    /// <summary>
+    /// Shows a progress report. Reports are delivered asynchronously, so one can arrive after the drive's final
+    /// result; it is then ignored and false is returned.
+    /// </summary>
+    internal bool UpdateFrom(MultiDriveProgressUpdate update)
+    {
+        lock (_runLock)
+        {
+            if (_runFinished)
+            {
+                return false;
+            }
+
+            ShowProgress(update);
+            return true;
+        }
+    }
+
+    private void ShowProgress(MultiDriveProgressUpdate update)
     {
         Status = update.Status;
         ProgressPercent = Math.Clamp(update.ProgressPercent, 0.0, 100.0);
@@ -121,6 +146,17 @@ public sealed class MultiDriveTargetItem : ObservableObject
 
     internal void ApplyResult(MultiDriveTargetResult result)
     {
+        lock (_runLock)
+        {
+            _runFinished = true;
+            ShowResult(result);
+        }
+
+        DisposeCancellation();
+    }
+
+    private void ShowResult(MultiDriveTargetResult result)
+    {
         Status = result.Status;
         ProgressPercent = result.Success ? 100.0 : ProgressPercent;
         StatusText = result.Success
@@ -129,7 +165,6 @@ public sealed class MultiDriveTargetItem : ObservableObject
                 ? "Cancelled"
                 : $"Failed: {result.ErrorMessage ?? "Unknown error"}";
         IsBusy = false;
-        DisposeCancellation();
     }
 
     public void CancelDrive()

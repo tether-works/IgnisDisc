@@ -42,7 +42,7 @@ public sealed class ExternalToolCleanupTests : IDisposable
         }
     }
 
-    private static async Task WaitForFlagAsync(string flagPath, int timeoutMs = 15_000)
+    private static async Task WaitForFlagAsync(string flagPath, int timeoutMs = 60_000)
     {
         var sw = Stopwatch.StartNew();
         while (!File.Exists(flagPath))
@@ -206,7 +206,7 @@ public sealed class ExternalToolCleanupTests : IDisposable
         Task<DvdAuthoringResult> authorTask = service.AuthorAsync(movie, outputDir, options, cancellationToken: cts.Token);
         try
         {
-            await WaitForTranscodeAsync(WaitForFlagAsync(startedFlag, timeoutMs: 30_000), authorTask);
+            await WaitForTranscodeAsync(WaitForFlagAsync(startedFlag), authorTask);
             string[] logged = File.ReadAllLines(pathsLog);
             string tempVob = logged[0].Trim();
             string subIdx = logged[1].Trim();
@@ -359,7 +359,7 @@ public sealed class ExternalToolCleanupTests : IDisposable
 
         public async Task WaitForNextAsync()
         {
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
             await _seen.Reader.ReadAsync(deadline.Token);
         }
 
@@ -790,21 +790,23 @@ public sealed class ExternalToolCleanupTests : IDisposable
     }
 
     [Fact]
-    public async Task ProcessAndFileCleanup_TryDeleteWithRetry_DeletesAfterBriefReleaseAndLogsPersistentLeak()
+    public void ProcessAndFileCleanup_TryDeleteWithRetry_DeletesAfterBriefReleaseAndLogsPersistentLeak()
     {
         string transientDir = Path.Combine(_tempDir, "transient_lock_dir");
         Directory.CreateDirectory(transientDir);
         string transientFile = Path.Combine(transientDir, "held.tmp");
         var held = new FileStream(transientFile, FileMode.Create, FileAccess.ReadWrite, FileShare.None);
 
-        var releaser = Task.Run(async () =>
+        // Its own thread: on a busy machine a pool task can start later than all the delete attempts together take.
+        var releaser = new Thread(() =>
         {
-            await Task.Delay(50).ConfigureAwait(false);
+            Thread.Sleep(50);
             held.Dispose();
         });
+        releaser.Start();
 
-        bool deletedAfterRelease = ProcessAndFileCleanup.TryDeleteDirectoryWithRetry(transientDir, recursive: true, maxAttempts: 8, initialDelayMs: 15);
-        await releaser;
+        bool deletedAfterRelease = ProcessAndFileCleanup.TryDeleteDirectoryWithRetry(transientDir, recursive: true, maxAttempts: 40, initialDelayMs: 15);
+        releaser.Join();
         Assert.True(deletedAfterRelease);
         Assert.False(Directory.Exists(transientDir));
 

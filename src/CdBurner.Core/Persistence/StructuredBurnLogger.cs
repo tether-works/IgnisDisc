@@ -205,7 +205,11 @@ public sealed class StructuredBurnLogger : IDisposable, IAsyncDisposable
                     SingleWriter = false,
                     FullMode = BoundedChannelFullMode.DropOldest
                 });
-                _jsonlWriterTask = Task.Run(() => DrainJsonlAsync(_jsonlWriter, _jsonlChannel.Reader));
+
+                // The fields are cleared by Dispose, which can run before this task starts; pass the objects themselves.
+                StreamWriter writer = _jsonlWriter;
+                ChannelReader<string> reader = _jsonlChannel.Reader;
+                _jsonlWriterTask = Task.Run(() => DrainJsonlAsync(writer, reader));
             }
             catch
             {

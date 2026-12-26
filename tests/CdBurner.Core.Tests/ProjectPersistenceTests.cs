@@ -574,6 +574,22 @@ public class ProjectPersistenceTests : IDisposable
     #region StructuredBurnLogger Tests
 
     [Fact]
+    public async Task StructuredBurnLogger_ClosedRightAfterOpening_StillWritesEveryEntry()
+    {
+        // Closing used to clear fields the writer task had not read yet: an exception, and the entries were lost.
+        for (int round = 0; round < 300; round++)
+        {
+            string path = Path.Combine(_testTempDir, $"short_{round}.jsonl");
+            await using (var logger = new StructuredBurnLogger(capacity: 4, jsonlFilePath: path))
+            {
+                logger.LogInfo("only entry");
+            }
+
+            Assert.Single(await File.ReadAllLinesAsync(path));
+        }
+    }
+
+    [Fact]
     public async Task StructuredBurnLogger_RecordsAndExportsLogEntriesSafelyUnderConcurrentWrites()
     {
         string jsonlPath = Path.Combine(_testTempDir, "burn_session.jsonl");

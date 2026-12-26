@@ -2232,10 +2232,11 @@ public class ImageStudioViewModel : ObservableObject, IDisposable
         {
             void Apply()
             {
-                if (targetById.TryGetValue(update.DriveId, out var row))
+                if (targetById.TryGetValue(update.DriveId, out var row) && !row.UpdateFrom(update))
                 {
-                    row.UpdateFrom(update);
+                    return;
                 }
+
                 lock (progressLock)
                 {
                     progressByDrive[update.DriveId] = update.ProgressPercent;

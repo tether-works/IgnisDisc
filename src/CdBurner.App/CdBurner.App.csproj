@@ -12,6 +12,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="CdBurner.Integration.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Resource Include="Assets\IgnisDisc.ico" />
     <Resource Include="Assets\IgnisDisc.png" />
   </ItemGroup>

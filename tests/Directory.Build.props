@@ -1,0 +1,9 @@
+<Project>
+  <Import Project="..\Directory.Build.props" />
+  <PropertyGroup>
+    <!-- .NET reads a child process's redirected output with a blocking read, so every running stand-in tool holds two
+         pool threads. On a 4-processor build machine the pool starts with 4 threads and adds one or two a second;
+         timers and continuations then wait for many seconds and tests time out. -->
+    <ThreadPoolMinThreads>64</ThreadPoolMinThreads>
+  </PropertyGroup>
+</Project>

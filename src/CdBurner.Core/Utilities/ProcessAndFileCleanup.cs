@@ -5,6 +5,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 
 namespace CdBurner.Core.Utilities;
 
@@ -15,6 +16,10 @@ namespace CdBurner.Core.Utilities;
 public static class ProcessAndFileCleanup
 {
     private const uint Th32csSnapProcess = 0x00000002;
+    private const uint ProcessTerminate = 0x0001;
+    private const uint ProcessQueryLimitedInformation = 0x1000;
+    private const uint Synchronize = 0x00100000;
+    private const uint WaitTimeout = 0x00000102;
     private static readonly IntPtr InvalidHandleValue = new(-1);
     private static readonly ConditionalWeakTable<Process, object> ProcessKillLocks = new();
 
@@ -24,6 +29,11 @@ public static class ProcessAndFileCleanup
     /// <see cref="Process"/> instance so concurrent cancellation/watchdog callbacks and catch handlers all wait
     /// until the process tree has finished exiting.
     /// </summary>
+    /// <remarks>
+    /// Every wait is on a process handle, never on <see cref="Process.HasExited"/>. Windows sets a process's exit code
+    /// at the start of its shutdown and closes its files later; <c>HasExited</c> looks at the exit code, so it can be
+    /// true while the output file is still locked. The handle is signalled only after the files are closed.
+    /// </remarks>
     public static void KillTreeAndWait(Process? process, int timeoutMs = 5000)
     {
         if (process is null)
@@ -35,7 +45,7 @@ public static class ProcessAndFileCleanup
         lock (gate)
         {
             long deadline = Environment.TickCount64 + Math.Max(0, timeoutMs);
-            List<Process> descendants = CaptureDescendantsSafe(process, out int rootPid, out DateTime? rootStartTime);
+            List<ChildProcess> descendants = CaptureDescendantsSafe(process, out int rootPid, out DateTime? rootStartTime);
 
             try
             {
@@ -66,33 +76,31 @@ public static class ProcessAndFileCleanup
                 // discovery until every level of the tree has exited or the deadline expires.
                 if (OperatingSystem.IsWindows() && rootPid > 0 && rootStartTime.HasValue)
                 {
-                    DateTime? rootExitTime = TryGetExitTime(process);
-                    MergeNewDescendants(descendants, rootPid, rootStartTime.Value, rootExitTime);
+                    MergeNewDescendants(descendants, rootPid, rootStartTime.Value);
                 }
 
-                WaitAndDisposeDescendants(descendants, deadline);
+                EndAndWait(descendants, deadline);
 
                 if (OperatingSystem.IsWindows() && rootPid > 0 && rootStartTime.HasValue)
                 {
                     for (int pass = 0; pass < 4 && RemainingTimeoutMs(deadline) > 0; pass++)
                     {
                         int beforeCount = descendants.Count;
-                        DateTime? rootExitTime = TryGetExitTime(process);
-                        MergeNewDescendants(descendants, rootPid, rootStartTime.Value, rootExitTime);
+                        MergeNewDescendants(descendants, rootPid, rootStartTime.Value);
                         if (descendants.Count == beforeCount)
                         {
                             break;
                         }
 
-                        WaitAndDisposeDescendants(descendants, deadline);
+                        EndAndWait(descendants, deadline);
                     }
                 }
             }
             finally
             {
-                foreach (Process child in descendants)
+                foreach (ChildProcess child in descendants)
                 {
-                    child.Dispose();
+                    child.Handle.Dispose();
                 }
             }
         }
@@ -308,11 +316,11 @@ public static class ProcessAndFileCleanup
         return operation();
     }
 
-    private static List<Process> CaptureDescendantsSafe(Process root, out int rootPid, out DateTime? rootStartTime)
+    private static List<ChildProcess> CaptureDescendantsSafe(Process root, out int rootPid, out DateTime? rootStartTime)
     {
         rootPid = 0;
         rootStartTime = null;
-        var result = new List<Process>();
+        var result = new List<ChildProcess>();
 
         if (!OperatingSystem.IsWindows())
         {
@@ -321,6 +329,10 @@ public static class ProcessAndFileCleanup
 
         try
         {
+            // While this object holds the process open, Windows cannot give its ID to another program, so every process
+            // with this parent ID that is not older than the tool was started by it. Do not compare with the tool's exit
+            // time: a child being started at the moment of the kill can be stamped later than that.
+            _ = root.SafeHandle;
             rootPid = root.Id;
             rootStartTime = root.StartTime;
         }
@@ -334,60 +346,52 @@ public static class ProcessAndFileCleanup
             return result;
         }
 
-        CollectDescendants([rootPid], rootPid, rootStartTime.Value, upperBoundTime: null, result, seenPids: new HashSet<int> { rootPid });
+        CollectDescendants([rootPid], rootPid, rootStartTime.Value, result, seenPids: new HashSet<int> { rootPid });
         return result;
     }
 
-    private static void MergeNewDescendants(List<Process> existing, int rootPid, DateTime rootStartTime, DateTime? rootExitTime)
+    private static void MergeNewDescendants(List<ChildProcess> existing, int rootPid, DateTime rootStartTime)
     {
         var seen = new HashSet<int> { rootPid };
         var seedPids = new List<int>(existing.Count + 1) { rootPid };
-        foreach (Process p in existing)
+        foreach (ChildProcess child in existing)
         {
-            try
+            if (seen.Add(child.Pid))
             {
-                int pid = p.Id;
-                if (seen.Add(pid))
-                {
-                    seedPids.Add(pid);
-                }
-            }
-            catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException)
-            {
+                seedPids.Add(child.Pid);
             }
         }
 
-        CollectDescendants(seedPids, rootPid, rootStartTime, rootExitTime, existing, seen);
+        CollectDescendants(seedPids, rootPid, rootStartTime, existing, seen);
     }
 
     private static void CollectDescendants(
         IReadOnlyList<int> seedPids,
         int rootPid,
         DateTime rootStartTime,
-        DateTime? upperBoundTime,
-        List<Process> result,
+        List<ChildProcess> result,
         HashSet<int> seenPids)
     {
-        List<(int Pid, int ParentPid)> snapshot = SnapshotProcesses();
+        List<(int Pid, int ParentPid, string Name)> snapshot = SnapshotProcesses();
         if (snapshot.Count == 0)
         {
             return;
         }
 
-        var childrenByParent = new Dictionary<int, List<int>>();
-        foreach ((int pid, int ppid) in snapshot)
+        var childrenByParent = new Dictionary<int, List<(int Pid, string Name)>>();
+        foreach ((int pid, int ppid, string name) in snapshot)
         {
             if (pid == 0 || pid == ppid)
             {
                 continue;
             }
 
-            if (!childrenByParent.TryGetValue(ppid, out List<int>? list))
+            if (!childrenByParent.TryGetValue(ppid, out List<(int Pid, string Name)>? list))
             {
                 list = [];
                 childrenByParent[ppid] = list;
             }
-            list.Add(pid);
+            list.Add((pid, name));
         }
 
         var queue = new Queue<int>(seedPids.Count);
@@ -399,127 +403,74 @@ public static class ProcessAndFileCleanup
         while (queue.Count > 0)
         {
             int current = queue.Dequeue();
-            if (!childrenByParent.TryGetValue(current, out List<int>? childPids))
+            if (!childrenByParent.TryGetValue(current, out List<(int Pid, string Name)>? children))
             {
                 continue;
             }
 
-            foreach (int childPid in childPids)
+            foreach ((int childPid, string name) in children)
             {
-                if (!seenPids.Add(childPid))
+                // A console host holds no files of the tool and ends by itself.
+                if (!seenPids.Add(childPid) || IsConsoleHost(name))
                 {
                     continue;
                 }
 
-                Process? child = null;
-                try
+                // The open handle also keeps Windows from giving this process ID to another program.
+                SafeProcessHandle handle = OpenProcess(ProcessTerminate | ProcessQueryLimitedInformation | Synchronize, false, childPid);
+                if (handle.IsInvalid)
                 {
-                    child = Process.GetProcessById(childPid);
-                    if (IsConsoleHostProcess(child))
-                    {
-                        child.Dispose();
-                        continue;
-                    }
-
-                    DateTime? childStart = null;
-                    try
-                    {
-                        childStart = child.StartTime;
-                    }
-                    catch (Win32Exception)
-                    {
-                        // A descendant already in kernel teardown can reject StartTime queries; if it has not yet
-                        // finished exiting, keep it so WaitAndDisposeDescendants waits until its handles close.
-                        if (HasExitedSafe(child))
-                        {
-                            child.Dispose();
-                            continue;
-                        }
-                    }
-
-                    if (childStart.HasValue)
-                    {
-                        if (childStart.Value < rootStartTime)
-                        {
-                            child.Dispose();
-                            continue;
-                        }
-
-                        // Only direct children of rootPid are bounded by rootExitTime; a child process can spawn a
-                        // grandchild while the child is still exiting after rootPid has already terminated.
-                        if (current == rootPid && upperBoundTime.HasValue && childStart.Value > upperBoundTime.Value)
-                        {
-                            child.Dispose();
-                            continue;
-                        }
-                    }
-
-                    result.Add(child);
-                    queue.Enqueue(childPid);
+                    handle.Dispose();
+                    continue;
                 }
-                catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Win32Exception or NotSupportedException)
+
+                // Windows reuses process IDs, so the recorded parent ID can be that of an older, unrelated program.
+                // A real child is never older than its parent. A process of unknown age is left alone.
+                DateTime? childStart = GetStartTime(handle);
+                DateTime parentStart = result.Find(c => c.Pid == current)?.StartTime ?? rootStartTime;
+
+                if (childStart is null || childStart < parentStart)
                 {
-                    child?.Dispose();
+                    handle.Dispose();
+                    continue;
                 }
+
+                result.Add(new ChildProcess(childPid, name, childStart!.Value, handle));
+                queue.Enqueue(childPid);
             }
         }
     }
 
-    private static bool IsConsoleHostProcess(Process process)
-    {
-        try
-        {
-            string name = process.ProcessName;
-            return string.Equals(name, "conhost", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(name, "OpenConsole", StringComparison.OrdinalIgnoreCase);
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or NotSupportedException or ObjectDisposedException)
-        {
-            return false;
-        }
-    }
+    /// <summary>A process started by the tool, held open by handle until the whole tree has ended.</summary>
+    private sealed record ChildProcess(int Pid, string Name, DateTime StartTime, SafeProcessHandle Handle);
 
-    private static void WaitAndDisposeDescendants(List<Process> descendants, long deadline)
+    private static bool IsConsoleHost(string executableName) =>
+        string.Equals(executableName, "conhost.exe", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(executableName, "OpenConsole.exe", StringComparison.OrdinalIgnoreCase);
+
+    private static DateTime? GetStartTime(SafeProcessHandle handle) =>
+        GetProcessTimes(handle, out long creation, out _, out _, out _) ? DateTime.FromFileTime(creation) : null;
+
+    private static void EndAndWait(List<ChildProcess> descendants, long deadline)
     {
-        foreach (Process child in descendants)
+        // Fails harmlessly for a process that has ended or is already ending.
+        foreach (ChildProcess child in descendants)
         {
-            try
-            {
-                if (!HasExitedSafe(child))
-                {
-                    child.Kill(entireProcessTree: true);
-                }
-            }
-            catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or NotSupportedException or ObjectDisposedException)
-            {
-            }
+            TerminateProcess(child.Handle, 1);
         }
 
-        foreach (Process child in descendants)
+        foreach (ChildProcess child in descendants)
         {
-            try
+            if (WaitForSingleObject(child.Handle, (uint)RemainingTimeoutMs(deadline)) == WaitTimeout)
             {
-                if (!HasExitedSafe(child))
-                {
-                    int remaining = RemainingTimeoutMs(deadline);
-                    if (!child.WaitForExit(remaining))
-                    {
-                        int childPid = 0;
-                        string childName = "?";
-                        try { childPid = child.Id; childName = child.ProcessName; } catch { }
-                        Trace.TraceWarning($"Descendant process '{childName}' (PID {childPid}) did not exit within timeout after termination.");
-                    }
-                }
-            }
-            catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or ObjectDisposedException)
-            {
+                Trace.TraceWarning($"Descendant process '{child.Name}' (PID {child.Pid}) did not exit within timeout after termination.");
             }
         }
     }
 
-    private static List<(int Pid, int ParentPid)> SnapshotProcesses()
+    private static List<(int Pid, int ParentPid, string Name)> SnapshotProcesses()
     {
-        var list = new List<(int, int)>();
+        var list = new List<(int, int, string)>();
         IntPtr snapshot = CreateToolhelp32Snapshot(Th32csSnapProcess, 0);
         if (snapshot == IntPtr.Zero || snapshot == InvalidHandleValue)
         {
@@ -536,7 +487,7 @@ public static class ProcessAndFileCleanup
 
             do
             {
-                list.Add((unchecked((int)entry.th32ProcessID), unchecked((int)entry.th32ParentProcessID)));
+                list.Add((unchecked((int)entry.th32ProcessID), unchecked((int)entry.th32ParentProcessID), entry.szExeFile));
             }
             while (Process32Next(snapshot, ref entry));
         }
@@ -557,18 +508,6 @@ public static class ProcessAndFileCleanup
         catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or ObjectDisposedException)
         {
             return true;
-        }
-    }
-
-    private static DateTime? TryGetExitTime(Process proc)
-    {
-        try
-        {
-            return proc.HasExited ? proc.ExitTime : null;
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or NotSupportedException or ObjectDisposedException)
-        {
-            return null;
         }
     }
 
@@ -631,6 +570,20 @@ public static class ProcessAndFileCleanup
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool CloseHandle(IntPtr hObject);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern SafeProcessHandle OpenProcess(uint dwDesiredAccess, [MarshalAs(UnmanagedType.Bool)] bool bInheritHandle, int dwProcessId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool TerminateProcess(SafeProcessHandle hProcess, uint uExitCode);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint WaitForSingleObject(SafeProcessHandle hHandle, uint dwMilliseconds);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetProcessTimes(SafeProcessHandle hProcess, out long lpCreationTime, out long lpExitTime, out long lpKernelTime, out long lpUserTime);
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct ProcessEntry32

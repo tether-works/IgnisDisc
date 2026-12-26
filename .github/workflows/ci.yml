@@ -48,8 +48,9 @@ jobs:
           & $exe.FullName -V
 
       # Every test runs against the built-in virtual drive; no optical hardware is needed.
+      # One test project at a time (-m:1): together they overload the runner's 4 cores and timing-sensitive tests fail.
       - name: Test
-        run: dotnet test CdBurner.sln --configuration Release --no-build --logger "trx" --results-directory TestResults
+        run: dotnet test CdBurner.sln --configuration Release --no-build -m:1 --logger "trx" --results-directory TestResults
 
       - name: Verify Windows ARM64 build
         run: |

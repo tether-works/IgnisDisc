@@ -23,6 +23,9 @@ public sealed class BackgroundPriorityTests
             return;
         }
 
+        // As in the app; the other tests keep their stand-in tools at normal priority (TestProcessPriority).
+        BackgroundPriority.LowerExternalToolsOverride.Value = true;
+
         // The child waits a moment (the runner lowers the priority right after starting it), then prints its own class.
         var lines = new List<string>();
         int exit = await new ProcessToolRunner().RunAsync(

@@ -362,7 +362,7 @@ public class ImapiComThreadingAndEventsTests
         using var manager = new DiscDeviceManager(enablePhysicalEnumeration: false, changeMonitor: null, comProvider: provider);
         var refreshTask = Task.Run(() => manager.EnablePhysicalDiscovery(true));
 
-        Assert.True(initEntered.Wait(TimeSpan.FromSeconds(5)));
+        Assert.True(initEntered.Wait(TimeSpan.FromSeconds(60)));
 
         // While COM InitializeDiscRecorder is blocked inside RefreshPhysicalRecorders,
         // GetRecorders and AddVirtualRecorder must NOT block on _lock.
@@ -373,7 +373,7 @@ public class ImapiComThreadingAndEventsTests
             return list.Count;
         });
 
-        var completed = await Task.WhenAny(nonBlockingReadTask, Task.Delay(TimeSpan.FromSeconds(2)));
+        var completed = await Task.WhenAny(nonBlockingReadTask, Task.Delay(TimeSpan.FromSeconds(30)));
         Assert.Same(nonBlockingReadTask, completed);
         Assert.Equal(1, await nonBlockingReadTask);
 

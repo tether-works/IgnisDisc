@@ -271,6 +271,28 @@ public sealed class MultiDriveCliAndViewModelTests : IDisposable
     }
 
     [Fact]
+    public void MultiDriveRow_ProgressArrivingAfterTheResult_DoesNotReopenTheRow()
+    {
+        var recorder = new VirtualDiscRecorder("VDRV-01", "IGNIS", "VIRTUAL", @"V:\");
+        var row = new MultiDriveTargetItem(recorder);
+        var late = new MultiDriveProgressUpdate("VDRV-01", "V:", MultiDriveBurnStatus.Running, 8.7, "Writing", null);
+        row.BeginRun(CancellationToken.None);
+        Assert.True(row.UpdateFrom(late));
+
+        row.ApplyResult(new MultiDriveTargetResult { DriveId = "VDRV-01", Recorder = recorder, Status = MultiDriveBurnStatus.Succeeded, Success = true });
+        Assert.False(row.UpdateFrom(late));
+
+        Assert.Equal(MultiDriveBurnStatus.Succeeded, row.Status);
+        Assert.Equal(100.0, row.ProgressPercent);
+        Assert.False(row.IsBusy);
+
+        // The next burn on the same drive shows progress again.
+        row.BeginRun(CancellationToken.None);
+        Assert.True(row.UpdateFrom(late));
+        Assert.True(row.IsBusy);
+    }
+
+    [Fact]
     public async Task AudioBurnViewModel_MultiDriveSelection_BurnsAndUpdatesPerDriveRows_WithFaultIsolation()
     {
         using var dm = CreateThreeDriveManager(() => VirtualDiscMedium.CreateBlankCdR700());

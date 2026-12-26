@@ -33,7 +33,7 @@ jobs:
         run: dotnet build CdBurner.sln --configuration Release -warnaserror
 
       - name: Test against virtual drive
-        run: dotnet test CdBurner.sln --configuration Release --no-build
+        run: dotnet test CdBurner.sln --configuration Release --no-build -m:1
 
       - name: Package installer and portable zip
         shell: pwsh

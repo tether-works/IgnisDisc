@@ -12,6 +12,24 @@ namespace CdBurner.Core.Utilities;
 public static class BackgroundPriority
 {
     /// <summary>
+    /// Off in the unit tests: they run several test projects at once, and on a build machine with every core busy a
+    /// below-normal stand-in tool needed 20 s or more for work of half a second, so tests timed out at random.
+    /// </summary>
+    internal static bool LowerExternalTools { get; set; } = true;
+
+    /// <summary>Overrides <see cref="LowerExternalTools"/> for one test.</summary>
+    internal static AsyncLocal<bool?> LowerExternalToolsOverride { get; } = new();
+
+    /// <summary>Lowers a conversion tool that was just started; see <see cref="TryLower"/>.</summary>
+    internal static void LowerTool(Process process)
+    {
+        if (LowerExternalToolsOverride.Value ?? LowerExternalTools)
+        {
+            TryLower(process);
+        }
+    }
+
+    /// <summary>
     /// Sets <paramref name="process"/> to below-normal priority. Returns false, and changes nothing, when the process
     /// has already exited or Windows refuses; a conversion must never fail because of this.
     /// </summary>

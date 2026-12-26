@@ -146,7 +146,7 @@ public sealed class DiscFillPictureCleanupTests : IDisposable
         var sw = Stopwatch.StartNew();
         while (!File.Exists(startedFlag))
         {
-            if (sw.ElapsedMilliseconds > 10_000)
+            if (sw.ElapsedMilliseconds > 60_000)
             {
                 throw new TimeoutException("Timed out waiting for fake ffmpeg to start.");
             }

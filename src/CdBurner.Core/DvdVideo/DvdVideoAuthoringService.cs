@@ -1566,7 +1566,7 @@ public sealed class DvdVideoAuthoringService
         }
 
         // The DVD conversion uses every core for a long time; below normal keeps the rest of the PC responsive.
-        CdBurner.Core.Utilities.BackgroundPriority.TryLower(proc);
+        CdBurner.Core.Utilities.BackgroundPriority.LowerTool(proc);
         using var killReg = cancellationToken.Register(() => CdBurner.Core.Utilities.ProcessAndFileCleanup.KillTreeAndWait(proc));
 
         double durationSec = initialDurationSeconds;

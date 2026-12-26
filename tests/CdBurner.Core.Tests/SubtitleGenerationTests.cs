@@ -507,7 +507,7 @@ public sealed class ProcessToolRunnerTests
     {
         string cmd = Path.Combine(Environment.SystemDirectory, "cmd.exe");
         int lines = 0;
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
 
         int exit = await new ProcessToolRunner().RunAsync(
             cmd,
@@ -526,7 +526,7 @@ public sealed class ProcessToolRunnerTests
         string ping = Path.Combine(Environment.SystemDirectory, "ping.exe");
         using var cts = new CancellationTokenSource();
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var watch = new System.Diagnostics.Stopwatch();
 
         Task<int> runTask = new ProcessToolRunner().RunAsync(
             ping,
@@ -544,13 +544,15 @@ public sealed class ProcessToolRunnerTests
         try
         {
             // Wait until the child process has started and written output before cancelling.
-            Task first = await Task.WhenAny(started.Task, runTask).WaitAsync(TimeSpan.FromSeconds(15));
+            Task first = await Task.WhenAny(started.Task, runTask).WaitAsync(TimeSpan.FromSeconds(60));
             if (first == runTask)
             {
                 int exitCode = await runTask;
                 Assert.Fail($"Tool exited with code {exitCode} before emitting output.");
             }
 
+            // Timed from the cancel; the tool would run for another minute by itself.
+            watch.Start();
             cts.Cancel();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => runTask);
         }
