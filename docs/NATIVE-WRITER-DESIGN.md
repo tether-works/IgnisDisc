@@ -387,7 +387,11 @@ List layout, read from the file (339,204 bytes on 2026-11-11, 4,916 records of 6
 read offset, the name "VENDOR - PRODUCT" in 33 bytes padded with zeros, a 32-bit submission count (capped at 255),
 30 bytes not used here. The GP60NB50 is listed at +6 (255 submissions); C measured 0 on every burn, so W = −6. The Lite-On iHAS124
 (`ATAPI - iHAS124   F`, +6, 255 submissions) measured C = 0 on its first audio burn (2026-11-30) and again on the
-corrected one (2026-12-07), so W = −6 there too; the LG BP50NB40 is also listed at +6. A drive with a different
+corrected one (2026-12-07), so W = −6 there too; the LG BP50NB40 (firmware 1.02) reads at
+**+103**, measured 2026-12-26: a pressed CD ripped at +103 matched AccurateRip on all 12 tracks (confidence 400), and all 13
+single-sector checksums of a second disc fit +103 and none +6. AccurateRip's list has it twice, as `HL-DT-ST - BD-RE BP50NB40`
+(+6, 255 submissions) and `LG - BP50NB40` (+103, 5 submissions); the drive reports `HL-DT-ST` / `BP50NB40`, which is neither,
+so the app says the offset is unknown. Do not match drive names loosely: the nearest name gives the wrong offset. A drive with a different
 write offset has not been tried.
 
 ## Overburning (CD-R, Session-at-Once only)
