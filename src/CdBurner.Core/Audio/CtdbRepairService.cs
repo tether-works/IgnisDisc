@@ -1,4 +1,6 @@
 using CdBurner.Core.Images;
+using CdBurner.Core.Primitives;
+using CdBurner.Core.Utilities;
 
 namespace CdBurner.Core.Audio;
 
@@ -126,6 +128,10 @@ public static class CtdbRepairService
     /// <param name="baseUrl">CTDB server, for relative parity paths.</param>
     /// <param name="userAgent">User-Agent for parity downloads.</param>
     /// <param name="cancellationToken">Cancels the repair; files are left unchanged.</param>
+    /// <param name="encodeFlacImage">
+    /// Encodes a repaired WAV image (first path) over the ripped single-file FLAC image (second path). Without it a
+    /// FLAC image cannot be repaired.
+    /// </param>
     public static async Task<CtdbRepairResult> RepairAsync(
         HttpClient httpClient,
         AudioCdRipResult rip,
@@ -134,7 +140,8 @@ public static class CtdbRepairService
         Func<CancellationToken, Task<IReadOnlyList<AccurateRipPressing>>>? fetchAccurateRip,
         string baseUrl = CueToolsDatabase.DefaultBaseUrl,
         string? userAgent = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Func<string, string, CancellationToken, Task>? encodeFlacImage = null)
     {
         ArgumentNullException.ThrowIfNull(httpClient);
         ArgumentNullException.ThrowIfNull(rip);
@@ -144,12 +151,6 @@ public static class CtdbRepairService
         {
             return new CtdbRepairResult(CtdbRepairStatus.NotPossible,
                 "Repair from CTDB parity needs a complete rip of every audio track.");
-        }
-
-        if (rip.Mode == AudioRipMode.ImageCue)
-        {
-            return new CtdbRepairResult(CtdbRepairStatus.NotPossible,
-                "Repair from CTDB parity is only supported for track-by-track WAV rips.");
         }
 
         if (entries.Any(e => e.Crc32 == discCrc))
@@ -167,6 +168,12 @@ public static class CtdbRepairService
             }
         }
 
+        if (tracks.Any(t => t.DeEmphasisApplied))
+        {
+            return new CtdbRepairResult(CtdbRepairStatus.NotPossible,
+                "Repair from CTDB parity needs the audio as it is on the disc, but de-emphasis was applied. Rip without de-emphasis to repair it.");
+        }
+
         var candidates = entries
             .Where(e => !string.IsNullOrWhiteSpace(e.HasParity)
                 && CueToolsDatabase.ResolveParityUri(e, baseUrl) != null
@@ -181,11 +188,18 @@ public static class CtdbRepairService
                 "No CUETools database entry for this disc has parity data, so the rip cannot be repaired.");
         }
 
+        if (rip.Mode == AudioRipMode.ImageCue && string.Equals(Path.GetExtension(tracks[0].FilePath), ".flac", StringComparison.OrdinalIgnoreCase))
+        {
+            return encodeFlacImage == null
+                ? new CtdbRepairResult(CtdbRepairStatus.NotPossible, "Repair from CTDB parity cannot rewrite this FLAC image.")
+                : await RepairFlacImageAsync().ConfigureAwait(false);
+        }
+
         DiscAudio disc;
         CtdbSyndromeAccumulator accumulator;
         try
         {
-            disc = DiscAudio.Open(tracks);
+            disc = DiscAudio.Open(tracks, rip.Mode == AudioRipMode.ImageCue);
             accumulator = new CtdbSyndromeAccumulator(new CtdbParityLayout(disc.TotalSamples));
             await disc.ReadAsync(null, (_, _, chunk) => accumulator.Append(chunk), cancellationToken).ConfigureAwait(false);
         }
@@ -227,6 +241,60 @@ public static class CtdbRepairService
         }
 
         return best!;
+
+        // Parity works on samples, so a FLAC image is repaired as a temporary WAV and encoded again only when repaired.
+        async Task<CtdbRepairResult> RepairFlacImageAsync()
+        {
+            string flacPath = tracks[0].FilePath;
+            string folder = Path.GetDirectoryName(Path.GetFullPath(flacPath))!;
+            string workFolder = Path.Combine(folder, $".~ctdb-{Guid.NewGuid():N}");
+            string wavPath = Path.Combine(workFolder, Path.GetFileNameWithoutExtension(flacPath) + ".wav");
+            try
+            {
+                Directory.CreateDirectory(workFolder);
+                WavFileCodec.WriteWavFile(wavPath, FlacFileCodec.DecodeToRedBookPcm(flacPath));
+                var wavRip = rip.With(rip.TrackInfos.Select(t => t with { FilePath = wavPath }).ToList(),
+                    rip.CtdbDiscCrc, rip.ReplayGainAlbumGain, rip.ReplayGainAlbumPeak);
+                var result = await RepairAsync(
+                    httpClient, wavRip, entries, ctdbToc, fetchAccurateRip, baseUrl, userAgent, cancellationToken).ConfigureAwait(false);
+
+                if (result.UpdatedRip is { } repaired)
+                {
+                    await encodeFlacImage!(wavPath, flacPath, cancellationToken).ConfigureAwait(false);
+                    return result with
+                    {
+                        Tracks = result.CorrectedTracks.Select(t => t with { OriginalPath = flacPath, CorrectedPath = flacPath }).ToList(),
+                        UpdatedRip = repaired.With(repaired.TrackInfos.Select(t => t with { FilePath = flacPath }).ToList(),
+                            repaired.CtdbDiscCrc, repaired.ReplayGainAlbumGain, repaired.ReplayGainAlbumPeak)
+                    };
+                }
+
+                if (result.CorrectedFolder is { } correctedInWork)
+                {
+                    string kept = Path.Combine(folder, CorrectedFolderName);
+                    Directory.CreateDirectory(kept);
+                    string keptWav = Path.Combine(kept, Path.GetFileName(wavPath));
+                    ProcessAndFileCleanup.MoveFileWithRetry(Path.Combine(correctedInWork, Path.GetFileName(wavPath)), keptWav, overwrite: true);
+                    return result with
+                    {
+                        Message = result.Message.Replace(correctedInWork, kept, StringComparison.Ordinal),
+                        Tracks = result.CorrectedTracks.Select(t => t with { OriginalPath = flacPath, CorrectedPath = keptWav }).ToList(),
+                        CorrectedFolder = kept
+                    };
+                }
+
+                return result;
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or UnauthorizedAccessException)
+            {
+                return new CtdbRepairResult(CtdbRepairStatus.Failed, $"The FLAC image could not be repaired: {ex.Message}");
+            }
+            finally
+            {
+                try { Directory.Delete(workFolder, recursive: true); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+        }
 
         async Task<CtdbRepairResult> TryEntryAsync(CtdbEntry entry)
         {
@@ -310,6 +378,27 @@ public static class CtdbRepairService
                     : null);
 
             bool allConfirmed = verdicts.Values.All(v => v is { IsAccurate: true });
+
+            // AccurateRip only matches at the right read offset. When the drive's offset is not known the rip is shifted
+            // against the entry, and an entry can come from another pressing whose audio starts a few samples earlier or
+            // later. So the corrected audio is also checked at the entry's own alignment.
+            bool confirmedAtEntryAlignment = false;
+            if (!allConfirmed && pressings is { Count: > 0 } && check.AtEntryAlignment is { } aligned)
+            {
+                var touched = changed.Select(t => t.Index)
+                    .Concat(corrections.Select(c => disc.TrackOfByte(2 * (c.Symbol - shift))))
+                    .Distinct()
+                    .ToDictionary(i => i, i => AccurateRipDatabase.Match(pressings, i, aligned[i].V1, aligned[i].V2));
+                if (touched.Values.All(v => v is { IsAccurate: true }))
+                {
+                    confirmedAtEntryAlignment = allConfirmed = true;
+                    foreach (var t in changed)
+                    {
+                        verdicts[t.Index] = touched[t.Index];
+                    }
+                }
+            }
+
             bool contradicted = verdicts.Values.Any(v => v is { IsAccurate: false, TotalSubmissions: > 0 });
             int offsetSamples = -shift / 2;
             string folder = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(tracks[0].FilePath))!, CorrectedFolderName);
@@ -324,22 +413,30 @@ public static class CtdbRepairService
                     AccurateRipContacted: accurateRipContacted);
             }
 
+            // Keys are track indexes; the tracks of a single-file image share one corrected copy.
             var written = disc.WriteCorrectedCopies(changed, corrections, folder);
             if (allConfirmed)
             {
                 var repairedTracks = new List<CtdbCorrectedTrack>();
+                foreach (string copy in written.Values.Distinct(StringComparer.OrdinalIgnoreCase))
+                {
+                    int index = written.First(w => string.Equals(w.Value, copy, StringComparison.OrdinalIgnoreCase)).Key;
+                    ProcessAndFileCleanup.MoveFileWithRetry(copy, tracks[index].FilePath, overwrite: true);
+                }
+
                 foreach (var t in changed)
                 {
-                    File.Move(written[t.Index], tracks[t.Index].FilePath, overwrite: true);
                     repairedTracks.Add(ToCorrectedTrack(t, verdicts[t.Index], tracks[t.Index].FilePath));
                 }
 
                 TryDeleteEmptyDirectory(folder);
                 return new CtdbRepairResult(CtdbRepairStatus.Repaired,
                     $"Repaired {corrections.Count} samples in {changed.Count} track(s) from CTDB parity; " +
-                    "AccurateRip confirms the corrected audio.",
+                    (confirmedAtEntryAlignment
+                        ? $"AccurateRip confirms the corrected audio when it is shifted by {offsetSamples:+#;-#;0} samples to line up with the database entry (another pressing, or a read offset that is not set)."
+                        : "AccurateRip confirms the corrected audio."),
                     entry.Id, entry.Confidence, offsetSamples, corrections.Count, repairedTracks, null,
-                    accurateRipContacted, BuildUpdatedRip(rip, check));
+                    accurateRipContacted, BuildUpdatedRip(rip, check, disc));
             }
 
             string reason = accurateRipError ?? "AccurateRip has no data for the corrected track(s)";
@@ -457,7 +554,7 @@ public static class CtdbRepairService
     private static CtdbCorrectedTrack ToCorrectedTrack(TrackCheck t, AccurateRipTrackVerdict? verdict, string path) =>
         new(t.Info.TrackNumber, t.CorrectedSymbols, t.OriginalPath, path, verdict, t.Info with { FilePath = path });
 
-    private static AudioCdRipResult BuildUpdatedRip(AudioCdRipResult rip, CorrectedChecksums check)
+    private static AudioCdRipResult BuildUpdatedRip(AudioCdRipResult rip, CorrectedChecksums check, DiscAudio disc)
     {
         var byIndex = check.Tracks.ToDictionary(t => t.Index);
         var infos = rip.TrackInfos
@@ -474,7 +571,7 @@ public static class CtdbRepairService
             var results = new List<ReplayGainResult>();
             for (int i = 0; i < infos.Count; i++)
             {
-                using var s = new FileStream(infos[i].FilePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                using var s = disc.OpenTrack(infos[i].AudioTrackIndex);
                 var rg = ReplayGainCalculator.CalculateTrackReplayGain(s);
                 results.Add(rg);
                 infos[i] = infos[i] with { ReplayGainTrackGain = rg.GainDb, ReplayGainTrackPeak = rg.PeakAmplitude };
@@ -487,20 +584,7 @@ public static class CtdbRepairService
 
         var ordered = infos.OrderBy(i => i.AudioTrackIndex).ToList();
         uint discCrc = CtdbChecksum.CombineTrackCrcs(ordered, check.TrackStartSamples, check.TotalSamples);
-        return AudioCdRipResult.Succeeded(
-            rip.RippedFilePaths,
-            rip.TotalSectorsRead,
-            rip.TotalTime,
-            rip.CueSheetPath,
-            rip.CdText,
-            infos,
-            rip.BadSectorLbas,
-            rip.SecureModeUsed,
-            albumGain,
-            albumPeak,
-            rip.RecoveryRepair,
-            rip.HiddenTrackOneAudioPath,
-            discCrc);
+        return rip.With(infos, discCrc, albumGain, albumPeak);
     }
 
     private static void TryDeleteEmptyDirectory(string folder)
@@ -527,7 +611,8 @@ public static class CtdbRepairService
         uint WindowCrc,
         IReadOnlyList<TrackCheck> Tracks,
         IReadOnlyList<long> TrackStartSamples,
-        long TotalSamples);
+        long TotalSamples,
+        IReadOnlyList<(uint V1, uint V2)>? AtEntryAlignment);
 
     /// <summary>The ripped tracks in disc order, read as one continuous stream of PCM bytes.</summary>
     private sealed class DiscAudio
@@ -557,10 +642,32 @@ public static class CtdbRepairService
 
         public long TotalSamples => TotalBytes / 4;
 
-        public static DiscAudio Open(List<AudioTrackRipInfo> tracks)
+        /// <param name="tracks">Every audio track in disc order.</param>
+        /// <param name="singleFile">All tracks lie one after another in one WAV file, after any hidden audio.</param>
+        public static DiscAudio Open(List<AudioTrackRipInfo> tracks, bool singleFile)
         {
             var offsets = new long[tracks.Count];
             var lengths = new long[tracks.Count];
+            if (singleFile)
+            {
+                using var image = new FileStream(tracks[0].FilePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                var (dataOffset, dataLength) = WavFileCodec.LocateRedBookPcmData(image);
+                long position = dataOffset + dataLength - tracks.Sum(t => (long)t.SectorCount * OpticalConstants.RawSectorSize);
+                if (position < dataOffset)
+                {
+                    throw new InvalidDataException($"'{tracks[0].FilePath}' is shorter than its tracks.");
+                }
+
+                for (int i = 0; i < tracks.Count; i++)
+                {
+                    offsets[i] = position;
+                    lengths[i] = (long)tracks[i].SectorCount * OpticalConstants.RawSectorSize;
+                    position += lengths[i];
+                }
+
+                return new DiscAudio(tracks, offsets, lengths);
+            }
+
             for (int i = 0; i < tracks.Count; i++)
             {
                 using var fs = new FileStream(tracks[i].FilePath, FileMode.Open, FileAccess.Read, FileShare.Read);
@@ -568,6 +675,14 @@ public static class CtdbRepairService
             }
 
             return new DiscAudio(tracks, offsets, lengths);
+        }
+
+        /// <summary>The PCM samples of one track.</summary>
+        public Stream OpenTrack(int index)
+        {
+            var fs = new FileStream(_tracks[index].FilePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            fs.Position = _dataOffsets[index];
+            return new AudioCdRipperService.BoundedReadStream(fs, _dataLengths[index]);
         }
 
         /// <summary>Reads every track in order, applying <paramref name="corrections"/> (sorted by symbol) on the way.</summary>
@@ -645,6 +760,36 @@ public static class CtdbRepairService
                 ctdb[t] = CtdbChecksum.ForTrack(trackStarts[t], samples, TotalSamples);
             }
 
+            // The same audio cut at the entry's track starts: entry symbol n is rip symbol n + shift.
+            var aligned = shift == 0
+                ? null
+                : Enumerable.Range(0, count).Select(t => new AccurateRipChecksum(_dataLengths[t] / 4, t == 0, t == count - 1)).ToArray();
+
+            void AppendAligned(long entryByte, ReadOnlySpan<byte> pcm)
+            {
+                if (entryByte < 0)
+                {
+                    int before = (int)Math.Min(-entryByte, pcm.Length);
+                    pcm = pcm[before..];
+                    entryByte += before;
+                }
+
+                while (!pcm.IsEmpty && entryByte < TotalBytes)
+                {
+                    int t = TrackOfByte(entryByte);
+                    int take = (int)Math.Min(pcm.Length, _startBytes[t] + _dataLengths[t] - entryByte);
+                    aligned![t].Append(pcm[..take]);
+                    pcm = pcm[take..];
+                    entryByte += take;
+                }
+            }
+
+            byte[] missing = new byte[Math.Abs(2 * shift)]; // samples past the end of the rip, taken as silence
+            if (shift < 0)
+            {
+                AppendAligned(0, missing);
+            }
+
             foreach (var (symbol, _) in corrections)
             {
                 correctedPerTrack[TrackOfByte(2 * symbol)]++;
@@ -655,6 +800,11 @@ public static class CtdbRepairService
                 ar[t].Append(chunk);
                 crc[t].Append(chunk);
                 ctdb[t].Append(chunk);
+                if (aligned != null)
+                {
+                    AppendAligned(discByte - 2L * shift, chunk);
+                }
+
                 long s = Math.Max(discByte, windowStart);
                 long e = Math.Min(discByte + chunk.Length, windowEnd);
                 if (e > s)
@@ -662,6 +812,11 @@ public static class CtdbRepairService
                     windowCrc.Append(chunk.Slice((int)(s - discByte), (int)(e - s)));
                 }
             }, cancellationToken).ConfigureAwait(false);
+
+            if (shift > 0)
+            {
+                AppendAligned(TotalBytes - 2L * shift, missing);
+            }
 
             var checks = new List<TrackCheck>(count);
             for (int t = 0; t < count; t++)
@@ -676,7 +831,8 @@ public static class CtdbRepairService
                 checks.Add(new TrackCheck(t, _tracks[t].FilePath, correctedPerTrack[t], info));
             }
 
-            return new CorrectedChecksums(windowCrc.GetCurrentHashAsUInt32(), checks, trackStarts, TotalSamples);
+            return new CorrectedChecksums(windowCrc.GetCurrentHashAsUInt32(), checks, trackStarts, TotalSamples,
+                aligned?.Select(a => (a.V1, a.V2)).ToList());
         }
 
         /// <summary>Copies each changed track into <paramref name="folder"/> and patches the corrected samples in the copy.</summary>
@@ -694,7 +850,11 @@ public static class CtdbRepairService
                 {
                     string source = _tracks[t.Index].FilePath;
                     string target = Path.Combine(folder, Path.GetFileName(source));
-                    File.Copy(source, target, overwrite: true);
+                    if (!written.ContainsValue(target))
+                    {
+                        File.Copy(source, target, overwrite: true);
+                    }
+
                     written[t.Index] = target;
 
                     long first = _startBytes[t.Index];
@@ -732,7 +892,7 @@ public static class CtdbRepairService
             return written;
         }
 
-        private int TrackOfByte(long discByte)
+        public int TrackOfByte(long discByte)
         {
             for (int t = _startBytes.Length - 1; t >= 0; t--)
             {

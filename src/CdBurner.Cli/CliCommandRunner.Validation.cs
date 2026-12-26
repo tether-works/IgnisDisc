@@ -259,7 +259,7 @@ public static partial class CliCommandRunner
         Add(BurnDvdSpec, "burn-dvd", "burndvd");
         Add(CommandOptionSpec.Of(["raw"], ["drive", "output", "virtual-media", "virtual-state"]), "rip", "rip-disc");
         Add(CommandOptionSpec.Of(
-            ["lookup", "keep-wav", "no-folder-image", "overwrite", "continue-on-error", "verify-accuraterip", "verify-ctdb", "no-ctdb-repair", "no-cover-lookup", "repair", "repair-from-recovery", "no-secure", "secure", "no-replaygain", "de-emphasis", "refresh-offsets"],
+            ["lookup", "keep-wav", "no-folder-image", "overwrite", "continue-on-error", "verify-accuraterip", "verify-ctdb", "no-verify-ctdb", "no-ctdb-repair", "no-cover-lookup", "repair", "repair-from-recovery", "no-secure", "secure", "no-replaygain", "de-emphasis", "refresh-offsets"],
             ["drive", "mode", "library", "output", "release", "naming", "tracks", "read-offset", "offset-cache", "offset-store", "cover", "cover-art", "virtual-media", "virtual-state", .. AudioTargetOptions]),
             "rip-audio", "ripaudio");
         Add(CommandOptionSpec.Of(["overwrite", "recursive"], ["input", "output", "naming", .. AudioTargetOptions]), "convert-audio", "convertaudio");

@@ -6,8 +6,8 @@ namespace CdBurner.Core.Audio;
 /// <summary>Outcome of a <see cref="SecureAudioReader.ReadRangeAsync"/> pass.</summary>
 /// <param name="Completed">True if every sector was delivered to one of the sinks.</param>
 /// <param name="StoppedAtLba">When not completed, the unreadable LBA at which the caller asked to stop.</param>
-/// <param name="RecoveredSectors">Sectors that had C2 errors (or failed) at first but read clean on a re-read.</param>
-/// <param name="SuspectSectors">Sectors still C2-flagged after every re-read; their last reading was delivered.</param>
+/// <param name="RecoveredSectors">Sectors that had C2 errors (or failed) at first, then read clean and identical twice.</param>
+/// <param name="SuspectSectors">Sectors that never gave two identical clean re-reads; their best reading was delivered.</param>
 /// <param name="Rereads">Single-sector re-reads performed.</param>
 /// <param name="CacheFlushes">Drive cache flushes performed (one per re-read round).</param>
 public readonly record struct SecureReadOutcome(
@@ -18,10 +18,12 @@ public readonly record struct SecureReadOutcome(
 /// read cache before each round so re-reads come from the disc.
 /// <para>
 /// Each batch is read once. Sectors the drive flagged (or could not return) become suspects. In each of up to
-/// <c>maxRereadRounds</c> rounds the cache is flushed once and every remaining suspect is re-read on its own; a suspect
-/// is accepted as soon as a reading comes back with no C2 errors. A sector still flagged after the last round is
-/// delivered with its latest reading and counted in <see cref="SecureReadOutcome.SuspectSectors"/>; a sector that never
-/// returned any data goes to the unreadable sink.
+/// <c>maxRereadRounds</c> rounds the cache is flushed once and every remaining suspect is re-read on its own. A suspect
+/// is accepted once two re-reads without C2 errors return the same data: on a damaged spot a drive can return wrong
+/// samples without flagging them, so one clean re-read proves little. One extra round is allowed when a sector's only
+/// clean re-read came in the last round. A sector that never gets there is delivered with its latest clean reading (or
+/// its latest reading when none was clean) and counted in <see cref="SecureReadOutcome.SuspectSectors"/>; a sector that
+/// never returned any data goes to the unreadable sink.
 /// </para>
 /// </summary>
 public static class SecureAudioReader
@@ -101,8 +103,20 @@ public static class SecureAudioReader
                 everFlagged[i] = true;
             }
 
-            for (int round = 0; round < maxRereadRounds && suspects.Count > 0; round++)
+            var cleanReadings = new Dictionary<int, List<byte[]>>();
+            var confirmed = new HashSet<int>();
+            for (int round = 0; round <= maxRereadRounds && suspects.Count > 0; round++)
             {
+                if (round == maxRereadRounds)
+                {
+                    // The extra round only gives a sector's single clean reading its second chance.
+                    suspects = suspects.Where(i => cleanReadings.TryGetValue(i, out var seen) && seen.Count == 1).ToList();
+                    if (suspects.Count == 0)
+                    {
+                        break;
+                    }
+                }
+
                 await reader.FlushReadCacheAsync(recorder, batchStart + suspects[0], audioEndLba, cancellationToken).ConfigureAwait(false);
                 flushes++;
 
@@ -118,6 +132,21 @@ public static class SecureAudioReader
                             if (lba == batchStart + i && (c2[i] != 0 || c2Bytes == 0))
                             {
                                 Store(i, sector, c2Bytes);
+                                if (c2Bytes == 0)
+                                {
+                                    if (!cleanReadings.TryGetValue(i, out var seen))
+                                    {
+                                        cleanReadings[i] = seen = [];
+                                    }
+
+                                    byte[] reading = sector.ToArray();
+                                    if (seen.Any(earlier => earlier.AsSpan().SequenceEqual(reading)))
+                                    {
+                                        confirmed.Add(i);
+                                    }
+
+                                    seen.Add(reading);
+                                }
                             }
                             return ValueTask.CompletedTask;
                         }, cancellationToken).ConfigureAwait(false);
@@ -128,7 +157,7 @@ public static class SecureAudioReader
                     }
                 }
 
-                suspects = suspects.Where(i => c2[i] != 0).ToList();
+                suspects = suspects.Where(i => !confirmed.Contains(i)).ToList();
             }
 
             // 3. Deliver the batch in order.
@@ -145,8 +174,11 @@ public static class SecureAudioReader
                     continue;
                 }
 
-                if (c2[i] > 0) suspect++;
-                else if (everFlagged[i]) recovered++;
+                if (everFlagged[i])
+                {
+                    if (confirmed.Contains(i)) recovered++;
+                    else suspect++;
+                }
 
                 await onSector(lba, data.AsMemory(i * size, size)).ConfigureAwait(false);
             }

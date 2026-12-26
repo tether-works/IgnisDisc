@@ -202,13 +202,13 @@ public sealed class WorkflowAndPlatformTests : IDisposable
         Assert.False(vm.CheckForUpdatesOnStartup);
         Assert.True(vm.LookupMusicBrainzByDefault);
         Assert.True(vm.VerifyAccurateRipByDefault);
-        Assert.False(vm.VerifyCtdbByDefault);
+        Assert.True(vm.VerifyCtdbByDefault);
 
         // Change and save
         vm.CheckForUpdatesOnStartup = true;
         vm.LookupMusicBrainzByDefault = false;
         vm.VerifyAccurateRipByDefault = false;
-        vm.VerifyCtdbByDefault = true;
+        vm.VerifyCtdbByDefault = false;
         vm.SaveSettingsCommand.Execute(null);
 
         // Reload
@@ -217,14 +217,14 @@ public sealed class WorkflowAndPlatformTests : IDisposable
         Assert.True(reloadedService.CurrentSettings.CheckForUpdatesOnStartup);
         Assert.False(reloadedService.CurrentSettings.LookupMusicBrainzByDefault);
         Assert.False(reloadedService.CurrentSettings.VerifyAccurateRipByDefault);
-        Assert.True(reloadedService.CurrentSettings.VerifyCtdbByDefault);
+        Assert.False(reloadedService.CurrentSettings.VerifyCtdbByDefault);
 
         // Reset
         vm.ResetSettingsCommand.Execute(null);
         Assert.False(vm.CheckForUpdatesOnStartup);
         Assert.True(vm.LookupMusicBrainzByDefault);
         Assert.True(vm.VerifyAccurateRipByDefault);
-        Assert.False(vm.VerifyCtdbByDefault);
+        Assert.True(vm.VerifyCtdbByDefault);
     }
 
     [Fact]

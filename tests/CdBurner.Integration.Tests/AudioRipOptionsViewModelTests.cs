@@ -243,7 +243,8 @@ public sealed class AudioRipOptionsViewModelTests : IDisposable
             AudioReadOffsetSamples = 12,
             SecureAudioRipByDefault = true,
             LookupMusicBrainzByDefault = false,
-            VerifyAccurateRipByDefault = false
+            VerifyAccurateRipByDefault = false,
+            VerifyCtdbByDefault = false
         };
 
         var vm = new AudioBurnViewModel(_deviceManager, _burnEngine, settingsService: settingsService);
@@ -258,14 +259,14 @@ public sealed class AudioRipOptionsViewModelTests : IDisposable
     }
 
     [Fact]
-    public void VerifyCtdb_DefaultsToFalseWithOrWithoutSettings()
+    public void VerifyCtdb_IsOnByDefaultWithOrWithoutSettings()
     {
         var vmWithoutSettings = new AudioBurnViewModel(_deviceManager, _burnEngine);
-        Assert.False(vmWithoutSettings.VerifyCtdb);
+        Assert.True(vmWithoutSettings.VerifyCtdb);
 
         var settingsService = new AppSettingsService(Path.Combine(_tempDir, "ctdb-default.json"));
         var vmWithSettings = new AudioBurnViewModel(_deviceManager, _burnEngine, settingsService: settingsService);
-        Assert.False(vmWithSettings.VerifyCtdb);
+        Assert.True(vmWithSettings.VerifyCtdb);
     }
 
     [Fact]
@@ -323,8 +324,10 @@ public sealed class AudioRipOptionsViewModelTests : IDisposable
         Assert.Contains("accurate", vm.RipReport);
     }
 
-    [Fact]
-    public async Task Rip_WithVerifyCtdb_RepairsUnreadableSectorsAndConfirmsWithAccurateRip()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Rip_WithVerifyCtdb_RepairsUnreadableSectorsAndConfirmsWithAccurateRip(bool continueOnUnreadable)
     {
         var vm = await CreateAndBurnVirtualAudioCdAsync();
         vm.LookupMetadata = false;
@@ -340,11 +343,11 @@ public sealed class AudioRipOptionsViewModelTests : IDisposable
             baseline.TrackInfos.OrderBy(t => t.AudioTrackIndex).Select(t => t.AccurateRipV2).ToList());
         using var client = new HttpClient(server);
 
-        // Two unreadable sectors in track 2 (LBA 75..224), zero-filled because "continue on unreadable" is on.
+        // Two unreadable sectors in track 2 (LBA 75..224), passed as silence because the database can repair them.
         var medium = _deviceManager.GetVirtualRecorders().Single(r => r.UniqueId == "VDRV-01").CurrentMedium!;
         medium.SimulatedBadLbas.Add(133);
         medium.SimulatedBadLbas.Add(134);
-        vm.ContinueOnUnreadable = true;
+        vm.ContinueOnUnreadable = continueOnUnreadable;
         vm.VerifyCtdb = true;
         var rip = await vm.RipAudioCdAsync("VDRV-01", Path.Combine(_tempDir, "Rip_Repaired"), httpClient: client);
 

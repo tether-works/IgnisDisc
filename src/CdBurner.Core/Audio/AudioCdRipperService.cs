@@ -35,6 +35,13 @@ public class AudioRipOptions
     public bool ContinueOnUnreadableSector { get; set; } = false;
 
     /// <summary>
+    /// How many unreadable sectors may be passed (as silence) when <see cref="ContinueOnUnreadableSector"/> is off,
+    /// because the caller repairs the rip afterwards. One more stops the rip. The caller must treat the rip as failed
+    /// when the repair does not replace them; see <see cref="CtdbRipCheck"/>. Zero (the default) stops at the first.
+    /// </summary>
+    public int RepairableUnreadableSectors { get; set; }
+
+    /// <summary>
     /// Whether to generate a companion .cue sheet describing the ripped audio files and track layout. Default is true.
     /// </summary>
     public bool GenerateCueSheet { get; set; } = true;
@@ -371,6 +378,18 @@ public class AudioCdRipResult
         DriveProductRevision = driveProductRevision
     };
 
+    /// <summary>The same rip after its audio was corrected: new checksums and gains, everything else unchanged.</summary>
+    internal AudioCdRipResult With(
+        IReadOnlyList<AudioTrackRipInfo> trackInfos,
+        uint? ctdbDiscCrc,
+        double? albumGain,
+        double? albumPeak) =>
+        Succeeded(
+            RippedFilePaths, TotalSectorsRead, TotalTime, CueSheetPath, CdText, trackInfos, BadSectorLbas, SecureModeUsed,
+            albumGain, albumPeak, RecoveryRepair, HiddenTrackOneAudioPath, ctdbDiscCrc, ReadOffset, Mode, ImageFilePath,
+            HiddenTrackOneAudioFrames, RipLogPath, DiscTocTracks, MediaCatalogNumber, GapDetectionPerformed,
+            OverreadIntoLeadInOut, SecureModeRequested, DriveUniqueId, DriveVendorId, DriveProductId, DriveProductRevision);
+
     public static AudioCdRipResult Failed(string error, Exception? ex = null) => new()
     {
         Success = false,
@@ -668,6 +687,7 @@ public class AudioCdRipperService
         {
             MaxRetriesPerSector = options.MaxRetriesPerSector,
             ContinueOnUnreadableSector = options.ContinueOnUnreadableSector,
+            RepairableUnreadableSectors = options.RepairableUnreadableSectors,
             GenerateCueSheet = options.GenerateCueSheet,
             CueSheetFileName = options.CueSheetFileName,
             TrackNumbersToRip = options.TrackNumbersToRip,
@@ -1501,41 +1521,9 @@ public class AudioCdRipperService
 
                 if (options.ImageFormat == AudioRipFormat.Flac)
                 {
-                    string albumTitle = !string.IsNullOrWhiteSpace(cdText?.AlbumTitle) ? cdText.AlbumTitle : stem;
-                    string albumPerformer = !string.IsNullOrWhiteSpace(cdText?.AlbumPerformer) ? cdText.AlbumPerformer : "Unknown Artist";
-                    var albumTags = new AudioTrackTags(
-                        Title: albumTitle,
-                        Artist: albumPerformer,
-                        Album: albumTitle,
-                        TrackNumber: 0,
-                        TrackTotal: trackInfos.Count,
-                        ReplayGainAlbumGain: albumGain.HasValue ? ReplayGainCalculator.FormatGainDb(albumGain.Value) : null,
-                        ReplayGainAlbumPeak: albumPeak.HasValue ? ReplayGainCalculator.FormatPeak(albumPeak.Value) : null,
-                        CoverArtBytes: options.CoverArtBytes,
-                        CoverArtMimeType: options.CoverArtMimeType);
-
-                    string tempFlacPath = Path.Combine(outputDirectory, $".~{stem}-{Guid.NewGuid():N}.flac");
-                    try
-                    {
-                        if (!string.IsNullOrWhiteSpace(options.FfmpegPath) && File.Exists(options.FfmpegPath))
-                        {
-                            await FlacEncoder.EncodeAsync(options.FfmpegPath, wavImagePath, tempFlacPath, albumTags, cancellationToken).ConfigureAwait(false);
-                            if (albumTags.CoverArtBytes is { Length: > 0 } || albumTags.ReplayGainAlbumGain != null)
-                            {
-                                FlacEncoder.EmbedCoverArtAndReplayGain(tempFlacPath, albumTags);
-                            }
-                        }
-                        else
-                        {
-                            FlacFileCodec.WriteFlacFromWavFile(wavImagePath, tempFlacPath, albumTags, cdText?.Songwriter, cdText?.Composer);
-                        }
-
-                        CdBurner.Core.Utilities.ProcessAndFileCleanup.MoveFileWithRetry(tempFlacPath, finalImagePath, overwrite: true);
-                    }
-                    finally
-                    {
-                        TryDeleteFile(tempFlacPath);
-                    }
+                    await EncodeFlacImageAsync(
+                        wavImagePath, finalImagePath, cdText, trackInfos.Count, albumGain, albumPeak,
+                        options.CoverArtBytes, options.CoverArtMimeType, options.FfmpegPath, cancellationToken).ConfigureAwait(false);
                 }
                 else
                 {
@@ -1682,6 +1670,60 @@ public class AudioCdRipperService
         }
     }
 
+    /// <summary>
+    /// Encodes a single-file album image to FLAC with its album tags, replacing <paramref name="flacPath"/> only once
+    /// the new file is complete. Uses ffmpeg when <paramref name="ffmpegPath"/> exists, else the built-in encoder.
+    /// </summary>
+    public static async Task EncodeFlacImageAsync(
+        string wavPath,
+        string flacPath,
+        CdTextAlbumMetadata? cdText,
+        int trackCount,
+        double? albumGain,
+        double? albumPeak,
+        byte[]? coverArtBytes,
+        string? coverArtMimeType,
+        string? ffmpegPath,
+        CancellationToken cancellationToken)
+    {
+        string stem = Path.GetFileNameWithoutExtension(flacPath);
+        string albumTitle = !string.IsNullOrWhiteSpace(cdText?.AlbumTitle) ? cdText.AlbumTitle : stem;
+        string albumPerformer = !string.IsNullOrWhiteSpace(cdText?.AlbumPerformer) ? cdText.AlbumPerformer : "Unknown Artist";
+        var albumTags = new AudioTrackTags(
+            Title: albumTitle,
+            Artist: albumPerformer,
+            Album: albumTitle,
+            TrackNumber: 0,
+            TrackTotal: trackCount,
+            ReplayGainAlbumGain: albumGain.HasValue ? ReplayGainCalculator.FormatGainDb(albumGain.Value) : null,
+            ReplayGainAlbumPeak: albumPeak.HasValue ? ReplayGainCalculator.FormatPeak(albumPeak.Value) : null,
+            CoverArtBytes: coverArtBytes,
+            CoverArtMimeType: coverArtMimeType);
+
+        string tempFlacPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(flacPath))!, $".~{stem}-{Guid.NewGuid():N}.flac");
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(ffmpegPath) && File.Exists(ffmpegPath))
+            {
+                await FlacEncoder.EncodeAsync(ffmpegPath, wavPath, tempFlacPath, albumTags, cancellationToken).ConfigureAwait(false);
+                if (albumTags.CoverArtBytes is { Length: > 0 } || albumTags.ReplayGainAlbumGain != null)
+                {
+                    FlacEncoder.EmbedCoverArtAndReplayGain(tempFlacPath, albumTags);
+                }
+            }
+            else
+            {
+                FlacFileCodec.WriteFlacFromWavFile(wavPath, tempFlacPath, albumTags, cdText?.Songwriter, cdText?.Composer);
+            }
+
+            CdBurner.Core.Utilities.ProcessAndFileCleanup.MoveFileWithRetry(tempFlacPath, flacPath, overwrite: true);
+        }
+        finally
+        {
+            TryDeleteFile(tempFlacPath);
+        }
+    }
+
     private static AudioCdRipResult WithRipLogPath(AudioCdRipResult rip, string ripLogPath) =>
         AudioCdRipResult.Succeeded(
             rip.RippedFilePaths,
@@ -1774,7 +1816,7 @@ public class AudioCdRipperService
         return currentMax;
     }
 
-    private sealed class BoundedReadStream : Stream
+    internal sealed class BoundedReadStream : Stream
     {
         private readonly Stream _inner;
         private readonly long _length;
@@ -1943,7 +1985,7 @@ public class AudioCdRipperService
             {
                 badSectorLbas.Add(lba);
                 badSectors++;
-                if (!continueOnUnreadable)
+                if (!continueOnUnreadable && badSectorLbas.Count > options.RepairableUnreadableSectors)
                 {
                     return false;
                 }

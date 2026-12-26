@@ -90,9 +90,9 @@
   <data name="UiSettingsSendsOnlyTheDiscSTable" xml:space="preserve"><value>仅将光盘目录的 DiscID 发送到 musicbrainz.org；绝不发送音频或个人数据。</value></data>
   <data name="UiSettingsVerifyRippedAudioCDTracksAgainst" xml:space="preserve"><value>默认使用 AccurateRip 校验抓取的音频 CD 曲目</value></data>
   <data name="UiSettingsChecksExtractedTrackCRCsAgainstThe" xml:space="preserve"><value>将抓取曲目的 CRC 与 AccurateRip 压盘数据库进行比对。</value></data>
-  <data name="UiSettingsVerifyRippedAudioCDTracksAgainst2" xml:space="preserve"><value>默认使用 CUETools 数据库（CTDB）校验抓取的音频 CD 曲目（仅在主动开启时）</value></data>
-  <data name="UiSettingsVerifyRippedAudioCDTracksAgainst3" xml:space="preserve"><value>默认使用 CUETools 数据库校验抓取的音频 CD 曲目</value></data>
-  <data name="UiSettingsOptInSendsTheDiscS" xml:space="preserve"><value>可选开启：将光盘目录发送到 db.cuetools.net，以校验抓取的曲目和光盘 CRC。若抓取结果不一致，将使用数据库的修复数据进行修复，并通过 AccurateRip 确认。</value></data>
+  <data name="UiSettingsVerifyRippedAudioCDTracksAgainst2" xml:space="preserve"><value>默认使用 CUETools 数据库（CTDB）校验并修复抓取的音频 CD</value></data>
+  <data name="UiSettingsVerifyRippedAudioCDTracksAgainst3" xml:space="preserve"><value>默认使用 CUETools 数据库校验并修复抓取的音频 CD</value></data>
+  <data name="UiSettingsOptInSendsTheDiscS" xml:space="preserve"><value>将光盘目录发送到 db.cuetools.net，以校验抓取的曲目和光盘 CRC。若抓取结果不一致，将使用数据库的修复数据进行修复，并通过 AccurateRip 确认。</value></data>
   <data name="UiSettingsAccurateRipDriveOffsets" xml:space="preserve"><value>AccurateRip 驱动器偏移：</value></data>
   <data name="UiSettingsRefreshOffsetDatabase" xml:space="preserve"><value>刷新偏移数据库</value></data>
   <data name="UiSettingsDownloadOrRefreshAccurateRipSDriveOffsets" xml:space="preserve"><value>在本地应用数据中下载或刷新 AccurateRip 的 DriveOffsets.bin 缓存（每 30 天自动刷新）</value></data>

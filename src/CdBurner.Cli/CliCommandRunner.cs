@@ -52,7 +52,7 @@ public static partial class CliCommandRunner
     private static readonly HashSet<string> KnownFlags = new(StringComparer.OrdinalIgnoreCase)
     {
         "json", "udf", "joliet", "verify", "close", "no-close", "raw", "full", "dao", "help", "h", "version", "v",
-        "lookup", "keep-wav", "continue-on-error", "verify-accuraterip", "verify-ctdb", "no-ctdb-repair", "secure", "plan-only",
+        "lookup", "keep-wav", "continue-on-error", "verify-accuraterip", "verify-ctdb", "no-verify-ctdb", "no-ctdb-repair", "secure", "plan-only",
         "overwrite", "strict-verify", "no-verify", "no-secure", "allow-damaged", "no-fill", "keep-folders",
         "generate-subtitles", "no-menu", "dual-layer", "fit-to-disc", "no-ffmpeg", "no-cd-text", "normalize", "peak-normalize", "rms-level",
         "no-burnfree", "append", "delete-backups", "confirm-shutdown", "windows-writer", "no-interleave",
@@ -2474,12 +2474,23 @@ public static partial class CliCommandRunner
             }
         }
 
+        // The CUETools check is on for every disc in a real drive; no database knows a virtual disc, so there it is only
+        // done when asked for. The lookup comes first: with repair data at hand the rip can pass a few unreadable sectors.
+        bool verifyCtdb = !cmd.HasFlag("no-verify-ctdb") && (cmd.HasFlag("verify-ctdb") || !recorder.IsVirtual);
+        bool repairFromCtdb = verifyCtdb && !cmd.HasFlag("no-ctdb-repair");
+        using var ownedCtdbHttp = verifyCtdb && customHttpClient == null ? new HttpClient { Timeout = TimeSpan.FromSeconds(15) } : null;
+        var ctdbHttp = customHttpClient ?? ownedCtdbHttp;
+        var ctdbCheck = verifyCtdb ? await CtdbRipCheck.LookUpAsync(ctdbHttp!, ids).ConfigureAwait(false) : null;
+
         AudioCdRipResult result;
         try
         {
             var options = new AudioRipOptions
             {
                 ContinueOnUnreadableSector = cmd.HasFlag("continue-on-error"),
+                RepairableUnreadableSectors = repairFromCtdb && requestedTracks == null && !applyDeEmphasis
+                    ? ctdbCheck!.RepairableUnreadableSectors
+                    : 0,
                 TrackNumbersToRip = requestedTracks,
                 MetadataOverride = metadataOverride,
                 ExplicitReadOffsetSamples = explicitReadOffset,
@@ -2517,7 +2528,7 @@ public static partial class CliCommandRunner
             ? "musicbrainz"
             : (result.CdText != null ? "cd-text" : "none");
 
-        if (!result.Success)
+        int ReportRipFailure(string? error)
         {
             if (cmd.IsJson)
             {
@@ -2539,14 +2550,19 @@ public static partial class CliCommandRunner
                     warning = warning,
                     files = Array.Empty<string>(),
                     cueSheet = (string?)null,
-                    error = result.ErrorMessage
+                    error
                 };
                 WriteJsonResult(stdout, errObj);
                 return 1;
             }
 
-            stderr.WriteLine($"Rip failed: {result.ErrorMessage}");
+            stderr.WriteLine($"Rip failed: {error}");
             return 1;
+        }
+
+        if (!result.Success)
+        {
+            return ReportRipFailure(result.ErrorMessage);
         }
 
         // AccurateRip: checksums were computed on the PCM during the rip, so this is independent of the output format.
@@ -2596,70 +2612,42 @@ public static partial class CliCommandRunner
 
         string? ctdbStatus = null;
         (bool Matched, int Confidence, int TotalSubmissions)? ctdbDiscMatch = null;
-        var ctdbTracks = new List<(AudioTrackRipInfo Info, CtdbTrackVerdict? Verdict)>();
+        IReadOnlyList<(AudioTrackRipInfo Info, CtdbTrackVerdict? Verdict)> ctdbTracks = [];
         CtdbRepairResult? ctdbRepair = null;
-        if (cmd.HasFlag("verify-ctdb"))
+        int unrepairedSectors = result.BadSectorLbas.Count;
+        if (ctdbCheck != null)
         {
-            if (ids == null || string.IsNullOrWhiteSpace(ids.CtdbToc))
+            // A rip that differs from CTDB is repaired from the entry's parity (unless --no-ctdb-repair). AccurateRip is
+            // contacted to confirm only when a correction was found, and the files change only when it then matches.
+            var knownPressings = accurateRipPressings;
+            var checkedRip = await ctdbCheck.CheckAsync(
+                ctdbHttp!,
+                result,
+                repairFromCtdb,
+                knownPressings != null
+                    ? _ => Task.FromResult(knownPressings)
+                    : ct => AccurateRipDatabase.FetchAsync(ctdbHttp!, ids!, cancellationToken: ct),
+                (wav, flac, ct) => AudioCdRipperService.EncodeFlacImageAsync(
+                    wav, flac, result.CdText, result.TrackInfos.Count, result.ReplayGainAlbumGain, result.ReplayGainAlbumPeak,
+                    coverBytes, coverMime, ffmpegPath, ct)).ConfigureAwait(false);
+            (result, ctdbStatus, ctdbDiscMatch, ctdbTracks, ctdbRepair) =
+                (checkedRip.Rip, checkedRip.Status, checkedRip.DiscMatch, checkedRip.Tracks, checkedRip.Repair);
+            unrepairedSectors = checkedRip.UnrepairedSectors;
+            if (checkedRip.Warning != null)
             {
-                ctdbStatus = "unavailable";
+                warning = (warning == null ? "" : warning + " ") + checkedRip.Warning;
             }
-            else
+
+            if (checkedRip.RejectIfUnrepaired(cmd.HasFlag("continue-on-error")) is { } unrepaired)
             {
-                HttpClient? ownedHttp = null;
-                try
-                {
-                    var http = customHttpClient ?? (ownedHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(15) });
-                    var entries = await CueToolsDatabase.FetchAsync(http, ids).ConfigureAwait(false);
-                    ctdbStatus = entries.Count == 0 ? "not-in-database" : "checked";
-                    if (entries.Count > 0)
-                    {
-                        ctdbDiscMatch = CueToolsDatabase.MatchDisc(entries, result.CtdbDiscCrc);
-                    }
+                return ReportRipFailure(unrepaired + " Use --continue-on-error to keep the rip with silence in those places.");
+            }
 
-                    // A rip that differs from CTDB is repaired from the entry's parity (unless --no-ctdb-repair).
-                    // AccurateRip is contacted to confirm only when a correction was found, and the WAV files are
-                    // only changed when AccurateRip then matches every corrected track.
-                    if (ctdbDiscMatch is { Matched: false } && result.CtdbDiscCrc != null && !cmd.HasFlag("no-ctdb-repair"))
-                    {
-                        var knownPressings = accurateRipPressings;
-                        ctdbRepair = await CtdbRepairService.RepairAsync(
-                            http,
-                            result,
-                            entries,
-                            ids.CtdbToc,
-                            knownPressings != null
-                                ? _ => Task.FromResult(knownPressings)
-                                : ct => AccurateRipDatabase.FetchAsync(http, ids, cancellationToken: ct)).ConfigureAwait(false);
-                        if (ctdbRepair.UpdatedRip is { } repairedRip)
-                        {
-                            result = repairedRip;
-                            ctdbDiscMatch = CueToolsDatabase.MatchDisc(entries, result.CtdbDiscCrc);
-                            if (accurateRipPressings is { Count: > 0 } arPressings)
-                            {
-                                accurateRipTracks = result.TrackInfos
-                                    .Select(i => (i, (AccurateRipTrackVerdict?)AccurateRipDatabase.Match(arPressings, i.AudioTrackIndex, i.AccurateRipV1, i.AccurateRipV2)))
-                                    .ToList();
-                            }
-                        }
-                    }
-
-                    foreach (var info in result.TrackInfos)
-                    {
-                        ctdbTracks.Add((info, entries.Count == 0
-                            ? null
-                            : CueToolsDatabase.MatchTrack(entries, info.AudioTrackIndex, info.CtdbTrackCrc, result.CtdbDiscCrc)));
-                    }
-                }
-                catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidDataException)
-                {
-                    ctdbStatus = "failed";
-                    warning = (warning == null ? "" : warning + " ") + $"CTDB lookup failed: {ex.Message}";
-                }
-                finally
-                {
-                    ownedHttp?.Dispose();
-                }
+            if (ctdbRepair?.UpdatedRip != null && accurateRipPressings is { Count: > 0 } arPressings)
+            {
+                accurateRipTracks = result.TrackInfos
+                    .Select(i => (i, (AccurateRipTrackVerdict?)AccurateRipDatabase.Match(arPressings, i.AudioTrackIndex, i.AccurateRipV1, i.AccurateRipV2)))
+                    .ToList();
             }
         }
 
@@ -2825,7 +2813,7 @@ public static partial class CliCommandRunner
         bool repairFailed = repairFromRecovery && result.RecoveryRepair is { RecoverySessionFound: true, AllTracksVerified: false };
         // A CTDB repair confirmed by AccurateRip replaced every wrong sample, so the rip is clean.
         bool ctdbRepaired = ctdbRepair?.Status == CtdbRepairStatus.Repaired;
-        bool complete = ctdbRepaired || (!repairFailed && suspectTotal + unreadableTotal == 0);
+        bool complete = (ctdbRepaired && unrepairedSectors == 0) || (!repairFailed && suspectTotal + unreadableTotal == 0);
         int exitCode = complete ? 0 : 2;
 
         if (cmd.IsJson)
@@ -4524,7 +4512,7 @@ public static partial class CliCommandRunner
         stdout.WriteLine("      Makes machine-generated subtitles for a movie (FFmpeg + whisper.cpp). Fast on a graphics card, slower on integrated graphics, slowest on the processor; names are often misheard.");
         stdout.WriteLine("  rip --drive <id> --output <file.iso|file.bin> [--raw] [--json]");
         stdout.WriteLine("      Rips optical disc to an ISO or raw BIN+CUE image.");
-        stdout.WriteLine("  rip-audio --drive <id> --output <folder> [--mode track|image-cue] [--format wav|flac|mp3|opus|aac[,...]] [--bitrate <kbps>] [--mp3-bitrate <kbps> | --mp3-quality V0..V9] [--opus-bitrate <kbps>] [--aac-bitrate <kbps>] [--library <folder>] [--naming <template>] [--tracks 1,3,5] [--lookup] [--release <n|mbid>] [--no-cover-lookup] [--no-folder-image] [--overwrite] [--keep-wav] [--continue-on-error] [--read-offset <samples>] [--refresh-offsets] [--verify-accuraterip] [--verify-ctdb] [--no-ctdb-repair] [--no-secure] [--repair] [--de-emphasis] [--json]");
+        stdout.WriteLine("  rip-audio --drive <id> --output <folder> [--mode track|image-cue] [--format wav|flac|mp3|opus|aac[,...]] [--bitrate <kbps>] [--mp3-bitrate <kbps> | --mp3-quality V0..V9] [--opus-bitrate <kbps>] [--aac-bitrate <kbps>] [--library <folder>] [--naming <template>] [--tracks 1,3,5] [--lookup] [--release <n|mbid>] [--no-cover-lookup] [--no-folder-image] [--overwrite] [--keep-wav] [--continue-on-error] [--read-offset <samples>] [--refresh-offsets] [--verify-accuraterip] [--no-verify-ctdb] [--no-ctdb-repair] [--no-secure] [--repair] [--de-emphasis] [--json]");
         stdout.WriteLine("  convert-audio --input <file|folder>[;<more>] --output <folder> --format flac|mp3|opus|aac[,...] [--recursive] [--naming <template>] [--overwrite] [--bitrate <kbps>] [--mp3-bitrate <kbps> | --mp3-quality V0..V9] [--opus-bitrate <kbps>] [--aac-bitrate <kbps>] [--json]");
         stdout.WriteLine("      Rips Red Book Audio CD to WAV, FLAC, MP3, Opus or AAC (FLAC, MP3, Opus need the optional ffmpeg; AAC uses the Windows encoder) with CD-Text and optional MusicBrainz lookup. Exit code 2 when sectors may be wrong (still suspect or unreadable).");
         stdout.WriteLine("  copy-disc --source <id> [--target <id>] [--copies <n>] [--speed <X|max>] [--raw] [--native [--log-dir <folder>]] [--allow-suspect] [--keep-image <folder>] [--wait-minutes <n>] [--json]");
@@ -4679,9 +4667,10 @@ public static partial class CliCommandRunner
         {
             stdout.WriteLine(LegalBanner.VersionNotice);
             stdout.WriteLine();
-            stdout.WriteLine("  rip-audio --drive <id> --output <folder> [--mode track|image-cue] [--format wav|flac|mp3|opus|aac[,...]] [--bitrate <kbps>] [--mp3-bitrate <kbps> | --mp3-quality V0..V9] [--opus-bitrate <kbps>] [--aac-bitrate <kbps>] [--library <folder>] [--naming <template>] [--tracks 1,3,5] [--lookup] [--release <n|mbid>] [--no-cover-lookup] [--no-folder-image] [--overwrite] [--keep-wav] [--continue-on-error] [--read-offset <samples>] [--refresh-offsets] [--verify-accuraterip] [--verify-ctdb] [--no-ctdb-repair] [--no-secure] [--repair] [--de-emphasis] [--cover <image>] [--no-replaygain] [--json]");
+            stdout.WriteLine("  rip-audio --drive <id> --output <folder> [--mode track|image-cue] [--format wav|flac|mp3|opus|aac[,...]] [--bitrate <kbps>] [--mp3-bitrate <kbps> | --mp3-quality V0..V9] [--opus-bitrate <kbps>] [--aac-bitrate <kbps>] [--library <folder>] [--naming <template>] [--tracks 1,3,5] [--lookup] [--release <n|mbid>] [--no-cover-lookup] [--no-folder-image] [--overwrite] [--keep-wav] [--continue-on-error] [--read-offset <samples>] [--refresh-offsets] [--verify-accuraterip] [--no-verify-ctdb] [--no-ctdb-repair] [--no-secure] [--repair] [--de-emphasis] [--cover <image>] [--no-replaygain] [--json]");
             stdout.WriteLine("      Rips Red Book Audio CD to WAV, FLAC, MP3, Opus or AAC (FLAC, MP3, Opus need the optional ffmpeg; AAC uses the Windows encoder) with CD-Text, an EAC-style <Album>.log with SHA-256/HMAC-SHA256 integrity footer, and optional MusicBrainz lookup. Exit code 2 when sectors may be wrong (still suspect or unreadable).");
             stdout.WriteLine("      --mode image-cue rips the entire Audio CD (including optional HTOA and pre-gaps) into one .wav or .flac image + exact .cue.");
+            stdout.WriteLine("      Every rip from a real drive is compared with the CUETools Database (sends the disc's table of contents to db.cuetools.net); a rip that differs is repaired from its parity data when AccurateRip confirms the result. --no-ctdb-repair only compares; --no-verify-ctdb sends nothing.");
             stdout.WriteLine("      --repair checks and repairs damaged samples from session 2 PAR2 recovery data on Enhanced CDs.");
             stdout.WriteLine("      --de-emphasis applies the Red Book 50/15 us de-emphasis filter to tracks flagged with pre-emphasis.");
             stdout.WriteLine("      FLAC files get ReplayGain 2.0 tags (unless --no-replaygain) and, with --cover, embedded front cover art.");

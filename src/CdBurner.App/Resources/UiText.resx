@@ -90,9 +90,9 @@
   <data name="UiSettingsSendsOnlyTheDiscSTable" xml:space="preserve"><value>Sends only the disc's table-of-contents DiscID to musicbrainz.org; never sends audio or personal data.</value></data>
   <data name="UiSettingsVerifyRippedAudioCDTracksAgainst" xml:space="preserve"><value>Verify ripped Audio CD tracks against AccurateRip by default</value></data>
   <data name="UiSettingsChecksExtractedTrackCRCsAgainstThe" xml:space="preserve"><value>Checks extracted track CRCs against the AccurateRip pressing database.</value></data>
-  <data name="UiSettingsVerifyRippedAudioCDTracksAgainst2" xml:space="preserve"><value>Verify ripped Audio CD tracks against CUETools Database (CTDB) by default (strictly opt-in)</value></data>
-  <data name="UiSettingsVerifyRippedAudioCDTracksAgainst3" xml:space="preserve"><value>Verify ripped Audio CD tracks against CUETools Database by default</value></data>
-  <data name="UiSettingsOptInSendsTheDiscS" xml:space="preserve"><value>Opt-in: sends the disc's table of contents to db.cuetools.net to verify extracted track and disc CRCs. A rip that differs is repaired from the database's repair data and confirmed with AccurateRip.</value></data>
+  <data name="UiSettingsVerifyRippedAudioCDTracksAgainst2" xml:space="preserve"><value>Check and repair ripped Audio CDs with the CUETools Database (CTDB) by default</value></data>
+  <data name="UiSettingsVerifyRippedAudioCDTracksAgainst3" xml:space="preserve"><value>Check and repair ripped Audio CDs with the CUETools Database by default</value></data>
+  <data name="UiSettingsOptInSendsTheDiscS" xml:space="preserve"><value>Sends the disc's table of contents to db.cuetools.net to verify extracted track and disc CRCs. A rip that differs is repaired from the database's repair data and confirmed with AccurateRip.</value></data>
   <data name="UiSettingsAccurateRipDriveOffsets" xml:space="preserve"><value>AccurateRip Drive Offsets:</value></data>
   <data name="UiSettingsRefreshOffsetDatabase" xml:space="preserve"><value>Refresh Offset Database</value></data>
   <data name="UiSettingsDownloadOrRefreshAccurateRipSDriveOffsets" xml:space="preserve"><value>Download or refresh AccurateRip's DriveOffsets.bin cache in local app data (refreshed automatically every 30 days)</value></data>

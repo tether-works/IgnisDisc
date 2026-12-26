@@ -332,7 +332,7 @@ public class SettingsViewModel : ObservableObject
 
     /// <summary>
     /// Whether to verify extracted Audio CD tracks against the CUETools Database (CTDB) by default when ripping.
-    /// Strictly opt-in (default false).
+    /// On by default; a rip that differs is repaired from the database's parity.
     /// </summary>
     public bool VerifyCtdbByDefault
     {

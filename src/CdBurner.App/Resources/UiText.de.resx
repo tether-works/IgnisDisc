@@ -90,9 +90,9 @@
   <data name="UiSettingsSendsOnlyTheDiscSTable" xml:space="preserve"><value>Sendet nur die DiscID des Inhaltsverzeichnisses an musicbrainz.org; es werden nie Audiodaten oder persönliche Daten gesendet.</value></data>
   <data name="UiSettingsVerifyRippedAudioCDTracksAgainst" xml:space="preserve"><value>Extrahierte Audio-CD-Titel standardmäßig mit AccurateRip prüfen</value></data>
   <data name="UiSettingsChecksExtractedTrackCRCsAgainstThe" xml:space="preserve"><value>Vergleicht die CRCs der extrahierten Titel mit der AccurateRip-Pressungsdatenbank.</value></data>
-  <data name="UiSettingsVerifyRippedAudioCDTracksAgainst2" xml:space="preserve"><value>Extrahierte Audio-CD-Titel standardmäßig mit der CUETools Database (CTDB) prüfen (nur auf ausdrücklichen Wunsch)</value></data>
-  <data name="UiSettingsVerifyRippedAudioCDTracksAgainst3" xml:space="preserve"><value>Extrahierte Audio-CD-Titel standardmäßig mit der CUETools Database prüfen</value></data>
-  <data name="UiSettingsOptInSendsTheDiscS" xml:space="preserve"><value>Optional: Sendet das Inhaltsverzeichnis der Disc an db.cuetools.net, um die CRCs der extrahierten Titel und der Disc zu prüfen. Ein abweichender Rip wird anhand der Reparaturdaten der Datenbank repariert und mit AccurateRip bestätigt.</value></data>
+  <data name="UiSettingsVerifyRippedAudioCDTracksAgainst2" xml:space="preserve"><value>Extrahierte Audio-CDs standardmäßig mit der CUETools Database (CTDB) prüfen und reparieren</value></data>
+  <data name="UiSettingsVerifyRippedAudioCDTracksAgainst3" xml:space="preserve"><value>Extrahierte Audio-CDs standardmäßig mit der CUETools Database prüfen und reparieren</value></data>
+  <data name="UiSettingsOptInSendsTheDiscS" xml:space="preserve"><value>Sendet das Inhaltsverzeichnis der Disc an db.cuetools.net, um die CRCs der extrahierten Titel und der Disc zu prüfen. Ein abweichender Rip wird anhand der Reparaturdaten der Datenbank repariert und mit AccurateRip bestätigt.</value></data>
   <data name="UiSettingsAccurateRipDriveOffsets" xml:space="preserve"><value>AccurateRip-Laufwerksoffsets:</value></data>
   <data name="UiSettingsRefreshOffsetDatabase" xml:space="preserve"><value>Offset-Datenbank aktualisieren</value></data>
   <data name="UiSettingsDownloadOrRefreshAccurateRipSDriveOffsets" xml:space="preserve"><value>Lädt den DriveOffsets.bin-Cache von AccurateRip in die lokalen App-Daten herunter oder aktualisiert ihn (wird automatisch alle 30 Tage aktualisiert)</value></data>

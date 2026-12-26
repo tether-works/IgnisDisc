@@ -1297,12 +1297,12 @@
                                           Foreground="{DynamicResource TextPrimaryBrush}"
                                           Margin="0,2,20,2"
                                           ToolTip="Cross-reference extracted track checksums with the online AccurateRip database." />
-                                <CheckBox Content="Verify with CTDB"
-                                          AutomationProperties.Name="Verify with CTDB"
+                                <CheckBox Content="Check and repair with CTDB"
+                                          AutomationProperties.Name="Check and repair with CTDB"
                                           IsChecked="{Binding VerifyCtdb}"
                                           Foreground="{DynamicResource TextPrimaryBrush}"
                                           Margin="0,2,20,2"
-                                          ToolTip="Opt-in: checks the ripped tracks against the online CUETools Database (db.cuetools.net). If the rip differs, IgnisDisc downloads the entry's repair data and keeps the fix only when AccurateRip confirms it." />
+                                          ToolTip="Checks the ripped tracks against the online CUETools Database (sends the disc's table of contents to db.cuetools.net). If the rip differs, IgnisDisc downloads the entry's repair data and keeps the fix only when AccurateRip confirms it." />
                                 <CheckBox Content="Continue past unreadable sectors"
                                           AutomationProperties.Name="Continue past unreadable sectors"
                                           IsChecked="{Binding ContinueOnUnreadable}"

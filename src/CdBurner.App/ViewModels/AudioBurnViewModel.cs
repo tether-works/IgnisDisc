@@ -1023,7 +1023,7 @@ public class AudioBurnViewModel : ObservableObject, IDisposable
 
     /// <summary>
     /// Whether to verify extracted track and disc checksums against the online CUETools Database (CTDB) after ripping.
-    /// Strictly opt-in (default false).
+    /// On by default; a rip that differs is repaired from the database's parity.
     /// </summary>
     public bool VerifyCtdb
     {
@@ -1689,7 +1689,7 @@ public class AudioBurnViewModel : ObservableObject, IDisposable
             _secureRip = false;
             _lookupMetadata = true;
             _verifyAccurateRip = true;
-            _verifyCtdb = false;
+            _verifyCtdb = true;
         }
         if (_explicitReadOffsetOverride is int initialManual)
         {
@@ -4988,11 +4988,22 @@ public class AudioBurnViewModel : ObservableObject, IDisposable
                 }
             }
 
+            // Looked up before the disc is read: with repair data at hand the rip can pass a few unreadable sectors.
+            // No database knows a virtual disc, so there it is only done with the client a caller supplies.
+            using var ownedCtdbHttp = VerifyCtdb && httpClient == null && !recorder.IsVirtual
+                ? new HttpClient { Timeout = TimeSpan.FromSeconds(15) }
+                : null;
+            var ctdbHttp = httpClient ?? ownedCtdbHttp;
+            var ctdbCheck = VerifyCtdb && ctdbHttp != null
+                ? await CtdbRipCheck.LookUpAsync(ctdbHttp, ids, activeToken).ConfigureAwait(false)
+                : null;
+
             AudioCdRipResult ripResult;
             try
             {
                 var options = new AudioRipOptions
                 {
+                    RepairableUnreadableSectors = ctdbCheck != null && !DeEmphasizePreEmphasisTracks ? ctdbCheck.RepairableUnreadableSectors : 0,
                     GenerateCueSheet = true,
                     CueSheetFileName = "album.cue",
                     ContinueOnUnreadableSector = ContinueOnUnreadable,
@@ -5100,83 +5111,47 @@ public class AudioBurnViewModel : ObservableObject, IDisposable
 
             string? ctdbStatus = null;
             (bool Matched, int Confidence, int TotalSubmissions)? ctdbDiscMatch = null;
-            var ctdbTracks = new List<(AudioTrackRipInfo Info, CtdbTrackVerdict? Verdict)>();
+            IReadOnlyList<(AudioTrackRipInfo Info, CtdbTrackVerdict? Verdict)> ctdbTracks = [];
             CtdbRepairResult? ctdbRepair = null;
 
-            if (ripResult.Success && VerifyCtdb)
+            if (ripResult.Success && ctdbCheck != null)
             {
-                if (ids == null || string.IsNullOrWhiteSpace(ids.CtdbToc))
+                // A rip that differs from CTDB is repaired from the entry's parity; AccurateRip is contacted to confirm
+                // only when a correction was found, and the rip is only changed when it then matches.
+                var knownPressings = accurateRipPressings;
+                var original = ripResult;
+                var checkedRip = await ctdbCheck.CheckAsync(
+                    ctdbHttp!,
+                    original,
+                    repair: true,
+                    knownPressings != null
+                        ? _ => Task.FromResult(knownPressings)
+                        : ct => AccurateRipDatabase.FetchAsync(ctdbHttp!, ids!, cancellationToken: ct),
+                    (wav, flac, ct) => AudioCdRipperService.EncodeFlacImageAsync(
+                        wav, flac, original.CdText, original.TrackInfos.Count, original.ReplayGainAlbumGain, original.ReplayGainAlbumPeak,
+                        coverBytes, coverMime, ffmpegPath, ct),
+                    () => StatusMessage = "The rip differs from the CUETools database; trying to repair it from CTDB parity...",
+                    activeToken).ConfigureAwait(false);
+                (ripResult, ctdbStatus, ctdbDiscMatch, ctdbTracks, ctdbRepair) =
+                    (checkedRip.Rip, checkedRip.Status, checkedRip.DiscMatch, checkedRip.Tracks, checkedRip.Repair);
+                if (checkedRip.Warning != null)
                 {
-                    ctdbStatus = "unavailable";
+                    warning = (warning == null ? "" : warning + "\n") + checkedRip.Warning;
                 }
-                else
+
+                if (checkedRip.RejectIfUnrepaired(ContinueOnUnreadable) is { } unrepaired)
                 {
-                    HttpClient? ownedHttp = null;
-                    try
-                    {
-                        var http = httpClient ?? (ownedHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(15) });
-                        var entries = await CueToolsDatabase.FetchAsync(http, ids, cancellationToken: activeToken).ConfigureAwait(false);
-                        ctdbStatus = entries.Count == 0 ? "not-in-database" : "checked";
-                        if (entries.Count > 0)
-                        {
-                            ctdbDiscMatch = CueToolsDatabase.MatchDisc(entries, ripResult.CtdbDiscCrc);
-                        }
-
-                        // A rip that differs from CTDB is repaired from the entry's parity; AccurateRip is contacted to
-                        // confirm only when a correction was found, and the rip is only changed when it then matches.
-                        if (ctdbDiscMatch is { Matched: false } && ripResult.CtdbDiscCrc != null)
-                        {
-                            StatusMessage = "The rip differs from the CUETools database; trying to repair it from CTDB parity...";
-                            var knownPressings = accurateRipPressings;
-                            ctdbRepair = await CtdbRepairService.RepairAsync(
-                                http,
-                                ripResult,
-                                entries,
-                                ids.CtdbToc,
-                                knownPressings != null
-                                    ? _ => Task.FromResult(knownPressings)
-                                    : ct => AccurateRipDatabase.FetchAsync(http, ids, cancellationToken: ct),
-                                cancellationToken: activeToken).ConfigureAwait(false);
-                            if (ctdbRepair.UpdatedRip is { } repairedRip)
-                            {
-                                ripResult = repairedRip;
-                                LastRipResult = ripResult;
-                                ctdbDiscMatch = CueToolsDatabase.MatchDisc(entries, ripResult.CtdbDiscCrc);
-                                if (accurateRipPressings is { Count: > 0 } arPressings)
-                                {
-                                    accurateRipTracks = ripResult.TrackInfos
-                                        .Select(i => (i, (AccurateRipTrackVerdict?)AccurateRipDatabase.Match(arPressings, i.AudioTrackIndex, i.AccurateRipV1, i.AccurateRipV2)))
-                                        .ToList();
-                                }
-                            }
-                        }
-
-                        foreach (var info in ripResult.TrackInfos)
-                        {
-                            ctdbTracks.Add((info, entries.Count == 0
-                                ? null
-                                : CueToolsDatabase.MatchTrack(entries, info.AudioTrackIndex, info.CtdbTrackCrc, ripResult.CtdbDiscCrc)));
-                        }
-                    }
-                    catch (OperationCanceledException) when (activeToken.IsCancellationRequested)
-                    {
-                        throw;
-                    }
-                    catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidDataException)
-                    {
-                        ctdbStatus = "failed";
-                        warning = (warning == null ? "" : warning + "\n") + $"CTDB lookup failed: {ex.Message}";
-                    }
-                    catch (Exception ex)
-                    {
-                        ctdbStatus = "failed";
-                        warning = (warning == null ? "" : warning + "\n") + $"CTDB lookup failed: {ex.Message}";
-                    }
-                    finally
-                    {
-                        ownedHttp?.Dispose();
-                    }
+                    ripResult = AudioCdRipResult.Failed(
+                        unrepaired + " Turn on 'Continue past unreadable sectors' to keep the rip with silence in those places.");
                 }
+                else if (ctdbRepair?.UpdatedRip != null && accurateRipPressings is { Count: > 0 } arPressings)
+                {
+                    accurateRipTracks = ripResult.TrackInfos
+                        .Select(i => (i, (AccurateRipTrackVerdict?)AccurateRipDatabase.Match(arPressings, i.AudioTrackIndex, i.AccurateRipV1, i.AccurateRipV2)))
+                        .ToList();
+                }
+
+                LastRipResult = ripResult;
             }
 
             // Cover art and export come after verification and any CTDB repair, which work on the ripped WAV files.

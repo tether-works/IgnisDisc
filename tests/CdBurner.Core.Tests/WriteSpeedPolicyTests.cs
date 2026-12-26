@@ -314,6 +314,22 @@ public class WriteSpeedPolicyTests
         finally { Directory.Delete(dir, true); }
     }
 
+    [Theory]
+    [InlineData(3, true)]                          // the old default, stored by the build before
+    [InlineData(AppSettings.CurrentVersion, false)] // switched off on this build
+    public void CtdbCheckOff_MovesToOnOnlyFromOlderFiles(int version, bool expected)
+    {
+        string dir = Directory.CreateTempSubdirectory("ignis-settings-").FullName;
+        try
+        {
+            string path = Path.Combine(dir, "settings.json");
+            File.WriteAllText(path, System.Text.Json.JsonSerializer.Serialize(
+                new AppSettings { VerifyCtdbByDefault = false, SettingsVersion = version }, ProjectSerializer.JsonOptions));
+            Assert.Equal(expected, AppSettingsService.LoadFromFile(path).VerifyCtdbByDefault);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
     [Fact]
     public async Task EjectOff_ChosenOnThisBuild_StaysOff()
     {

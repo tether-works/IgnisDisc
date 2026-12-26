@@ -37,7 +37,10 @@ public class VirtualDiscRecorder : IDiscRecorderBackend, IAudioSubChannelProvide
     public string ProductId { get; init; } = "VIRTUAL DVD/CD-RW";
     public string ProductRevision { get; init; } = "1.00";
     public string VolumePath { get; init; } = @"V:\";
-    public bool IsVirtual => true;
+    public bool IsVirtual => !PresentsAsPhysical;
+
+    /// <summary>Lets a test exercise what the app only does for a drive that is not simulated.</summary>
+    public bool PresentsAsPhysical { get; init; }
 
     /// <summary>
     /// True for a motorised tray that closes when asked (Load bit of the Removable Medium feature). False, the default,

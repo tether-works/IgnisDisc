@@ -375,6 +375,88 @@ public sealed class CtdbRepairTests : IDisposable
         Assert.Equal(disc.Clean, ReadRip(rip));
     }
 
+    [Theory]
+    [InlineData(103)]
+    [InlineData(-30)]
+    public async Task Rip_read_with_an_uncorrected_drive_offset_is_confirmed_at_the_entry_alignment(int driveOffset)
+    {
+        // The database and AccurateRip hold the true audio; this rip starts driveOffset samples away from it.
+        var disc = BuildDisc(seed: 9);
+        byte[] trueAudio = Shift(disc.Clean, disc.Source, driveOffset);
+        var (entry, file) = BuildEntry(trueAudio, npar: 16);
+        byte[] damaged = (byte[])disc.Clean.Clone();
+        ZeroSectors(damaged, firstSector: 99, count: 2); // across the boundary of tracks 1 and 2
+        var rip = WriteRip(damaged, disc.TrackSectors);
+        using var http = new HttpClient(new ParityHandler(file));
+
+        var result = await CtdbRepairService.RepairAsync(http, rip, new[] { entry }, Toc,
+            _ => Task.FromResult(CleanPressings(disc with { Clean = trueAudio })));
+
+        Assert.Equal(CtdbRepairStatus.Repaired, result.Status);
+        Assert.Contains("read offset", result.Message, StringComparison.Ordinal);
+        Assert.All(result.CorrectedTracks, t => Assert.True(t.AccurateRip!.IsAccurate));
+        Assert.Equal(disc.Clean, ReadRip(rip));
+    }
+
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(false, 12)]
+    [InlineData(true, 0)]
+    [InlineData(true, 12)]
+    public async Task Single_file_image_is_repaired_in_place(bool flac, int hiddenSectors)
+    {
+        var disc = BuildDisc(seed: 10);
+        var (entry, file) = BuildEntry(disc.Clean, npar: 16);
+        byte[] damaged = (byte[])disc.Clean.Clone();
+        ZeroSectors(damaged, firstSector: 130, count: 3);
+        ZeroSectors(damaged, firstSector: 250, count: 1);
+        byte[] hidden = RandomPcm(hiddenSectors * SectorBytes, seed: 77);
+        var tracks = WriteRip(damaged, disc.TrackSectors);
+        string wav = Path.Combine(_dir, "album.wav");
+        WavFileCodec.WriteWavFile(wav, hidden.Concat(damaged).ToArray());
+        string image = flac ? Path.ChangeExtension(wav, ".flac") : wav;
+        if (flac)
+        {
+            FlacFileCodec.WriteFlacFromWavFile(wav, image, new AudioTrackTags("Album", "Artist", "Album", 0, 3));
+            File.Delete(wav);
+        }
+
+        var rip = AudioCdRipResult.Succeeded([image], 0, TimeSpan.Zero, mode: AudioRipMode.ImageCue, imageFilePath: image,
+            hiddenTrackOneAudioFrames: hiddenSectors, ctdbDiscCrc: tracks.CtdbDiscCrc, driveProductId: "DRIVE",
+            trackInfos: tracks.TrackInfos.Select((t, i) => t with { FilePath = image, SectorCount = disc.TrackSectors[i] }).ToList());
+        using var http = new HttpClient(new ParityHandler(file));
+
+        var result = await CtdbRepairService.RepairAsync(http, rip, new[] { entry }, Toc, _ => Task.FromResult(CleanPressings(disc)),
+            encodeFlacImage: (w, f, ct) => AudioCdRipperService.EncodeFlacImageAsync(w, f, null, 3, null, null, null, null, null, ct));
+
+        Assert.Equal(CtdbRepairStatus.Repaired, result.Status);
+        Assert.Equal(new[] { 2, 3 }, result.CorrectedTracks.Select(t => t.TrackNumber).ToArray());
+        byte[] now = flac ? FlacFileCodec.DecodeToRedBookPcm(image) : WavFileCodec.DecodeToRedBookPcm(image);
+        Assert.Equal(hidden.Concat(disc.Clean).ToArray(), now);
+        Assert.Equal(entry.Crc32, result.UpdatedRip!.CtdbDiscCrc);
+        Assert.Equal("DRIVE", result.UpdatedRip.DriveProductId); // the rip log still names the drive
+        Assert.All(result.UpdatedRip.TrackInfos, t => Assert.Equal(image, t.FilePath));
+        Assert.Empty(Directory.GetDirectories(_dir));
+    }
+
+    [Fact]
+    public async Task De_emphasized_rip_is_not_compared_with_parity()
+    {
+        var disc = BuildDisc(seed: 11);
+        var (entry, file) = BuildEntry(disc.Clean, npar: 16);
+        byte[] damaged = (byte[])disc.Clean.Clone();
+        ZeroSectors(damaged, firstSector: 150, count: 1);
+        var rip = WriteRip(damaged, disc.TrackSectors);
+        rip = AudioCdRipResult.Succeeded(rip.RippedFilePaths, 0, TimeSpan.Zero, ctdbDiscCrc: rip.CtdbDiscCrc,
+            trackInfos: rip.TrackInfos.Select(t => t with { DeEmphasisApplied = t.TrackNumber == 2 }).ToList());
+        using var http = new HttpClient(new ParityHandler(file));
+
+        var result = await CtdbRepairService.RepairAsync(http, rip, new[] { entry }, Toc, null);
+
+        Assert.Equal(CtdbRepairStatus.NotPossible, result.Status);
+        Assert.Contains("de-emphasis", result.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task Matching_rip_and_partial_rip_need_no_download()
     {

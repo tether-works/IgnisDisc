@@ -679,6 +679,112 @@ public sealed class RipAudioCliTests : IAsyncLifetime, IDisposable
         Assert.Equal(7, ctdbObj.GetProperty("discConfidence").GetInt32());
     }
 
+    /// <summary>The test disc in a drive the program takes for a real one, with a server that knows the clean audio.</summary>
+    private async Task<(TestDeviceService Devices, VirtualBurnEngine Engine, FakeCtdbServer Server, byte[] CleanPcm)> RealDriveWithKnownDiscAsync(bool otherAudio = false)
+    {
+        string folder = Path.Combine(_tempDir, "reference-" + Guid.NewGuid().ToString("N"));
+        var (stdout, stderr) = CreateStringWriters();
+        Assert.Equal(0, await CliCommandRunner.RunAsync(
+            ["rip-audio", "--drive", "VDRV-01", "--output", folder, "--json"], stdout, stderr, _deviceService, _burnEngine));
+        using var doc = ParseJsonOutput(stdout);
+        byte[] pcm = Directory.GetFiles(folder, "*.wav").OrderBy(p => p, StringComparer.Ordinal).SelectMany(WavFileCodec.DecodeToRedBookPcm).ToArray();
+        var arV2 = doc.RootElement.GetProperty("trackChecksums").EnumerateArray()
+            .Select(t => Convert.ToUInt32(t.GetProperty("accurateRipV2").GetString(), 16)).ToArray();
+        byte[] known = otherAudio ? pcm.Select(b => (byte)(b ^ 0x55)).ToArray() : pcm;
+        string crc = otherAudio ? "0badcafe" : doc.RootElement.GetProperty("ctdbDiscCrc").GetString()!;
+        var recorder = new VirtualDiscRecorder(uniqueId: "REAL-01", vendorId: "TEST", productId: "NOT IN ANY LIST", volumePath: @"V:\") { PresentsAsPhysical = true };
+        recorder.InsertMedia(_medium);
+        return (new TestDeviceService(recorder), new VirtualBurnEngine(recorder), new FakeCtdbServer(known, crc, arV2), pcm);
+    }
+
+    private async Task<(int Exit, JsonDocument Json)> RipRealDriveAsync(
+        (TestDeviceService Devices, VirtualBurnEngine Engine, FakeCtdbServer Server, byte[] CleanPcm) disc,
+        HttpMessageHandler handler, string folder, params string[] extra)
+    {
+        using var http = new HttpClient(handler, disposeHandler: false);
+        var (stdout, stderr) = CreateStringWriters();
+        int exit = await CliCommandRunner.RunAsync(
+            ["rip-audio", "--drive", "REAL-01", "--output", folder, "--offset-store", Path.Combine(_tempDir, "offsets.json"), "--json", .. extra],
+            stdout, stderr, disc.Devices, disc.Engine, http);
+        return (exit, ParseJsonOutput(stdout));
+    }
+
+    [Theory]
+    [InlineData("track", "wav")]
+    [InlineData("image-cue", "wav")]
+    [InlineData("image-cue", "flac")]
+    public async Task RealDrive_RepairsADamagedDiscWithNoFlagsAtAll(string mode, string format)
+    {
+        var disc = await RealDriveWithKnownDiscAsync();
+        _medium.SimulatedBadLbas.Add(83);
+        _medium.SimulatedBadLbas.Add(84);
+        string folder = Path.Combine(_tempDir, "default-repair");
+
+        var (exit, json) = await RipRealDriveAsync(disc, disc.Server, folder, "--mode", mode, "--format", format);
+
+        using (json)
+        {
+            Assert.Equal("repaired", json.RootElement.GetProperty("ctdbRepair").GetProperty("status").GetString());
+            Assert.True(json.RootElement.GetProperty("complete").GetBoolean());
+        }
+        Assert.Equal(0, exit);
+        byte[] ripped = Directory.GetFiles(folder, "*." + format, SearchOption.AllDirectories).OrderBy(p => p, StringComparer.Ordinal)
+            .SelectMany(p => format == "flac" ? FlacFileCodec.DecodeToRedBookPcm(p) : WavFileCodec.DecodeToRedBookPcm(p)).ToArray();
+        Assert.Equal(disc.CleanPcm, ripped);
+    }
+
+    [Fact]
+    public async Task RealDrive_NoVerifyCtdb_SendsNothing_AndStopsAtTheFirstUnreadableSector()
+    {
+        var disc = await RealDriveWithKnownDiscAsync();
+        _medium.SimulatedBadLbas.Add(83);
+
+        var (exit, json) = await RipRealDriveAsync(disc, disc.Server, Path.Combine(_tempDir, "off"), "--no-verify-ctdb");
+
+        using (json)
+        {
+            Assert.Contains("LBA 83", json.RootElement.GetProperty("error").GetString(), StringComparison.Ordinal);
+        }
+        Assert.Equal(1, exit);
+        Assert.Empty(disc.Server.Requests);
+    }
+
+    [Fact]
+    public async Task RealDrive_UnreadableSectorsThatCannotBeRepaired_FailTheRip_AndLeaveNoSilentFile()
+    {
+        var disc = await RealDriveWithKnownDiscAsync(otherAudio: true);
+        _medium.SimulatedBadLbas.Add(83); // track 2
+        string folder = Path.Combine(_tempDir, "unrepaired");
+
+        var (exit, json) = await RipRealDriveAsync(disc, disc.Server, folder);
+
+        using (json)
+        {
+            string error = json.RootElement.GetProperty("error").GetString()!;
+            Assert.Contains("1 sector(s) could not be read", error, StringComparison.Ordinal);
+            Assert.Contains("--continue-on-error", error, StringComparison.Ordinal);
+        }
+        Assert.Equal(1, exit);
+        Assert.Equal(["01", "03"], Directory.GetFiles(folder, "*.wav").Select(p => Path.GetFileName(p)[..2]).Order().ToArray());
+    }
+
+    [Fact]
+    public async Task RealDrive_DatabaseUnreachable_StillGivesACleanRip()
+    {
+        var disc = await RealDriveWithKnownDiscAsync();
+        var down = new SpyHttpHandler(_ => throw new HttpRequestException("no network"));
+
+        var (exit, json) = await RipRealDriveAsync(disc, down, Path.Combine(_tempDir, "offline"));
+
+        using (json)
+        {
+            Assert.True(json.RootElement.GetProperty("complete").GetBoolean());
+            Assert.Equal("failed", json.RootElement.GetProperty("ctdb").GetProperty("status").GetString());
+            Assert.Contains("no network", json.RootElement.GetProperty("warning").GetString(), StringComparison.Ordinal);
+        }
+        Assert.Equal(0, exit);
+    }
+
     [Fact]
     public async Task RipAudio_RepairsUnreadableSectorsFromCtdbParity_AndConfirmsWithAccurateRip()
     {

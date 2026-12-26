@@ -145,10 +145,10 @@ public class AppSettings
     public bool VerifyAccurateRipByDefault { get; set; } = true;
 
     /// <summary>
-    /// Whether to verify extracted audio track and disc CRCs against the CUETools Database (CTDB) by default.
-    /// Strictly opt-in (default is false).
+    /// Whether rips are compared with the CUETools Database (CTDB) and repaired from its parity data when they differ.
+    /// On by default; it sends the disc's table of contents to db.cuetools.net.
     /// </summary>
-    public bool VerifyCtdbByDefault { get; set; } = false;
+    public bool VerifyCtdbByDefault { get; set; } = true;
 
     /// <summary>
     /// Audio CD extraction mode ("track" for Track-by-Track or "image-cue" for Single-file Image + CUE).
@@ -192,7 +192,7 @@ public class AppSettings
     public bool EnableExplorerShellIntegration { get; set; } = false;
 
     /// <summary>The settings layout version this build writes.</summary>
-    public const int CurrentVersion = 3;
+    public const int CurrentVersion = 4;
 
     /// <summary>
     /// Layout version of the stored settings. A file written before versions existed reads as 0.
@@ -218,6 +218,11 @@ public class AppSettings
         if (SettingsVersion < 3)
         {
             if (!EjectAfterBurnByDefault) EjectAfterBurnByDefault = true;                              // old default off
+        }
+
+        if (SettingsVersion < 4)
+        {
+            if (!VerifyCtdbByDefault) VerifyCtdbByDefault = true;                                      // old default off
         }
 
         SettingsVersion = CurrentVersion;

@@ -194,16 +194,16 @@ public class SecureAudioReaderTests : IClassFixture<SecureAudioDiscFixture>, IDi
         Assert.Null(outcome.StoppedAtLba);
         Assert.Equal(1, outcome.RecoveredSectors);
         Assert.Equal(0, outcome.SuspectSectors);
-        Assert.Equal(1, outcome.CacheFlushes);
-        Assert.Equal(1, outcome.Rereads);
-        Assert.Equal(1, engine.CacheFlushCount);
+        Assert.Equal(2, outcome.CacheFlushes); // two identical clean re-reads
+        Assert.Equal(2, outcome.Rereads);
+        Assert.Equal(2, engine.CacheFlushCount);
 
         var sector40 = delivered.Single(d => d.Lba == 40).Data;
         Assert.Equal(_fixture.GetBurnedSector(40), sector40);
     }
 
     [Fact]
-    public async Task C2ErrorLastingTwoReads_NeedsTwoRounds()
+    public async Task C2ErrorLastingTwoReads_NeedsThreeRounds()
     {
         _fixture.Medium.SimulatedC2Errors[40] = 2;
         var engine = new VirtualBurnEngine(_fixture.Recorder);
@@ -228,9 +228,9 @@ public class SecureAudioReaderTests : IClassFixture<SecureAudioDiscFixture>, IDi
         Assert.Null(outcome.StoppedAtLba);
         Assert.Equal(1, outcome.RecoveredSectors);
         Assert.Equal(0, outcome.SuspectSectors);
-        Assert.Equal(2, outcome.CacheFlushes);
-        Assert.Equal(2, outcome.Rereads);
-        Assert.Equal(2, engine.CacheFlushCount);
+        Assert.Equal(3, outcome.CacheFlushes);
+        Assert.Equal(3, outcome.Rereads);
+        Assert.Equal(3, engine.CacheFlushCount);
 
         var sector40 = delivered.Single(d => d.Lba == 40).Data;
         Assert.Equal(_fixture.GetBurnedSector(40), sector40);
@@ -309,9 +309,9 @@ public class SecureAudioReaderTests : IClassFixture<SecureAudioDiscFixture>, IDi
         Assert.Null(outcome.StoppedAtLba);
         Assert.Equal(3, outcome.RecoveredSectors);
         Assert.Equal(0, outcome.SuspectSectors);
-        Assert.Equal(1, outcome.CacheFlushes);
-        Assert.Equal(3, outcome.Rereads);
-        Assert.Equal(1, engine.CacheFlushCount);
+        Assert.Equal(2, outcome.CacheFlushes);
+        Assert.Equal(6, outcome.Rereads);
+        Assert.Equal(2, engine.CacheFlushCount);
 
         Assert.Equal(_fixture.GetBurnedSector(10), delivered.Single(d => d.Lba == 10).Data);
         Assert.Equal(_fixture.GetBurnedSector(11), delivered.Single(d => d.Lba == 11).Data);
@@ -400,6 +400,59 @@ public class SecureAudioReaderTests : IClassFixture<SecureAudioDiscFixture>, IDi
             int lba = delivered[i].Lba;
             Assert.Equal(_fixture.GetBurnedSector(lba), delivered[i].Data);
         }
+    }
+
+    /// <summary>Flags sector 40 on the batch read, then answers its re-reads from a script, all without C2 errors.</summary>
+    private sealed class UnflaggedErrorReader(byte[] clean, params byte[] firstBytes) : ISecureAudioReader
+    {
+        public int Rereads { get; private set; }
+
+        public bool SupportsC2ErrorPointers(IDiscRecorderBackend recorder, int probeLba) => true;
+
+        public Task FlushReadCacheAsync(IDiscRecorderBackend recorder, int nearLba, int audioEndLba, CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public async Task<RipOperationResult> ReadAudioSectorsWithC2Async(
+            IDiscRecorderBackend recorder, int startLba, int sectorCount,
+            Func<int, ReadOnlyMemory<byte>, int, ValueTask> sectorConsumer, CancellationToken cancellationToken)
+        {
+            for (int lba = startLba; lba < startLba + sectorCount; lba++)
+            {
+                byte[] sector = (byte[])clean.Clone();
+                bool reread = sectorCount == 1;
+                if (reread)
+                {
+                    sector[0] = firstBytes[Rereads++];
+                }
+
+                await sectorConsumer(lba, sector, lba == 40 && !reread ? 5 : 0);
+            }
+
+            return RipOperationResult.Succeeded(sectorCount, TimeSpan.Zero);
+        }
+    }
+
+    [Theory]
+    [InlineData(new byte[] { 1, 2, 3 }, 1, 3, 3)]    // never the same twice: still suspect, latest reading kept
+    [InlineData(new byte[] { 1, 2, 1 }, 0, 1, 3)]    // the first and third agree
+    [InlineData(new byte[] { 7, 7 }, 0, 7, 2)]       // confirmed at once, no third read
+    public async Task CleanRereadsMustAgree_BeforeASectorCountsAsRecovered(byte[] script, int suspects, byte kept, int rereads)
+    {
+        var reader = new UnflaggedErrorReader(new byte[OpticalConstants.RawSectorSize], script);
+        byte delivered = 0;
+
+        var outcome = await SecureAudioReader.ReadRangeAsync(
+            reader, _fixture.Recorder, startLba: 30, sectorCount: 20, audioEndLba: 225, maxRereadRounds: 3,
+            onSector: (lba, data) =>
+            {
+                if (lba == 40) delivered = data.Span[0];
+                return ValueTask.CompletedTask;
+            },
+            onUnreadable: _ => ValueTask.FromResult(false));
+
+        Assert.Equal(suspects, outcome.SuspectSectors);
+        Assert.Equal(1 - suspects, outcome.RecoveredSectors);
+        Assert.Equal(kept, delivered);
+        Assert.Equal(rereads, reader.Rereads);
     }
 
     [Fact]
