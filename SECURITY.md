@@ -44,8 +44,8 @@ it:
 - **AccurateRip check** (audio CD ripping; *on by default* in the app's rip options, off unless you pass
   `--verify-accuraterip` or run `detect-offset` on the command line): IDs computed from the disc's table of contents
   are used to download the matching checksum file from `accuraterip.com`.
-- **CUETools Database (CTDB) check** (audio CD ripping from a real drive; *on by default* after version 1.19, in 1.19
-  and earlier only when you turn it on. Turn it off with *Check and repair with CTDB* in the rip options or in
+- **CUETools Database (CTDB) check** (audio CD ripping from a real drive; *on by default* since version 1.20, before
+  that only when you turned it on. Turn it off with *Check and repair with CTDB* in the rip options or in
   Settings, or pass `--no-verify-ctdb` on the command line): before the disc is read, its table of contents
   (track start positions and lead-out) is sent to `db.cuetools.net` (`lookup2.php`) to download matching track and disc
   CRC-32 entries. No audio or personal data is sent. When the rip differs from the database, IgnisDisc downloads that

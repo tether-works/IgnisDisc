@@ -133,7 +133,7 @@
             <li>Detects your drive's offset from a disc in the AccurateRip database.</li>
             <li>With the right offset, 8 of 10 pressed CDs ripped on an LG BP50NB40 matched AccurateRip on every track; the other two were a disc with read errors and one with only a few, conflicting entries.</li>
             <li>Rips are also compared with the CUETools Database (CTDB); one that differs is repaired from CTDB parity, and the fix is kept only when AccurateRip then matches.</li>
-            <li>The check is on by default after version 1.19 (in 1.19 and earlier it is off unless you turn it on or pass <code>--verify-ctdb</code>); <code>--no-verify-ctdb</code> or the check box turns it off.</li>
+            <li>The check is on by default since version 1.20; <code>--no-verify-ctdb</code> or the check box turns it off.</li>
             <li>The disc with read errors was repaired this way on 2026-12-26: 45 sectors the drive could not read cleanly, 4,618 samples corrected in two tracks, and all 13 tracks then matched AccurateRip.</li>
             <li>That is one damaged disc on one drive; damage beyond what the parity can correct is reported and the files are left as they were read</li>
           </ul>
