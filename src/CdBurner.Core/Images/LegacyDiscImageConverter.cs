@@ -98,8 +98,43 @@ public static class LegacyDiscImageConverter
             Directory.CreateDirectory(outDir);
         }
 
-        await using var outStream = new FileStream(outputIsoPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536, useAsync: true);
-        return await ExtractMode1IsoStreamAsync(info, outStream, progress, ct).ConfigureAwait(false);
+        return await WriteWhenCompleteAsync(
+            outputIsoPath,
+            outStream => ExtractMode1IsoStreamAsync(info, outStream, progress, ct)).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Runs a conversion into a temporary file beside <paramref name="outputPath"/> and gives it the final name only
+    /// when the conversion succeeded. A failed or cancelled conversion leaves no cut-off image behind and does not
+    /// touch a file that was already there.
+    /// </summary>
+    private static async Task<int> WriteWhenCompleteAsync(string outputPath, Func<FileStream, Task<int>> convert)
+    {
+        string temp = $"{outputPath}.{Guid.NewGuid().ToString("N")[..8]}.tmp";
+        try
+        {
+            int sectors;
+            await using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, useAsync: true))
+            {
+                sectors = await convert(stream).ConfigureAwait(false);
+            }
+
+            File.Move(temp, outputPath, overwrite: true);
+            return sectors;
+        }
+        catch
+        {
+            try
+            {
+                File.Delete(temp);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // The conversion error is the one to report.
+            }
+
+            throw;
+        }
     }
 
     /// <summary>
@@ -208,48 +243,51 @@ public static class LegacyDiscImageConverter
 
             """;
 
-        // No byte-order mark: CDRWIN-era tools and many burners reject a .cue that starts with one.
-        await File.WriteAllTextAsync(outputCuePath, cueContent, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), cancellationToken).ConfigureAwait(false);
-
         await using var src = new FileStream(info.BinaryPayloadPath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, useAsync: true);
         src.Position = Math.Clamp(info.PayloadOffsetBytes, 0, src.Length);
 
-        await using var dest = new FileStream(outputBinPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536, useAsync: true);
-
-        int totalSectors = info.SectorCount;
-        byte[] sectorBuf = new byte[Math.Max(srcSectorSize, outSectorSize)];
-        int writtenSectors = 0;
-
-        while (writtenSectors < totalSectors)
+        int written = await WriteWhenCompleteAsync(outputBinPath, async dest =>
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            int totalSectors = info.SectorCount;
+            byte[] sectorBuf = new byte[Math.Max(srcSectorSize, outSectorSize)];
+            int writtenSectors = 0;
 
-            int readTotal = 0;
-            while (readTotal < srcSectorSize)
+            while (writtenSectors < totalSectors)
             {
-                int r = await src.ReadAsync(sectorBuf.AsMemory(readTotal, srcSectorSize - readTotal), cancellationToken).ConfigureAwait(false);
-                if (r == 0) break;
-                readTotal += r;
+                cancellationToken.ThrowIfCancellationRequested();
+
+                int readTotal = 0;
+                while (readTotal < srcSectorSize)
+                {
+                    int r = await src.ReadAsync(sectorBuf.AsMemory(readTotal, srcSectorSize - readTotal), cancellationToken).ConfigureAwait(false);
+                    if (r == 0) break;
+                    readTotal += r;
+                }
+
+                if (readTotal == 0) break;
+                if (readTotal < srcSectorSize)
+                {
+                    Array.Clear(sectorBuf, readTotal, srcSectorSize - readTotal);
+                }
+
+                await dest.WriteAsync(sectorBuf.AsMemory(0, outSectorSize), cancellationToken).ConfigureAwait(false);
+                writtenSectors++;
+
+                if (progress != null && (writtenSectors % 64 == 0 || writtenSectors == totalSectors))
+                {
+                    progress.Report(Math.Min(1.0, (double)writtenSectors / totalSectors));
+                }
             }
 
-            if (readTotal == 0) break;
-            if (readTotal < srcSectorSize)
-            {
-                Array.Clear(sectorBuf, readTotal, srcSectorSize - readTotal);
-            }
+            await dest.FlushAsync(cancellationToken).ConfigureAwait(false);
+            return writtenSectors;
+        }).ConfigureAwait(false);
 
-            await dest.WriteAsync(sectorBuf.AsMemory(0, outSectorSize), cancellationToken).ConfigureAwait(false);
-            writtenSectors++;
-
-            if (progress != null && (writtenSectors % 64 == 0 || writtenSectors == totalSectors))
-            {
-                progress.Report(Math.Min(1.0, (double)writtenSectors / totalSectors));
-            }
-        }
-
-        await dest.FlushAsync(cancellationToken).ConfigureAwait(false);
+        // Written last, so a cue sheet never points at a .bin that was not finished.
+        // No byte-order mark: CDRWIN-era tools and many burners reject a .cue that starts with one.
+        await File.WriteAllTextAsync(outputCuePath, cueContent, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), cancellationToken).ConfigureAwait(false);
         progress?.Report(1.0);
-        return writtenSectors;
+        return written;
     }
 
     /// <summary>
@@ -420,49 +458,52 @@ public static class LegacyDiscImageConverter
         await using var src = new FileStream(info.BinaryPayloadPath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, useAsync: true);
         src.Position = info.PayloadOffsetBytes;
 
-        await using var dest = new FileStream(outputIsoPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536, useAsync: true);
-
-        int sectorSize = info.SectorSizeBytes;
-        int sectorCount = info.SectorCount;
-        byte[] sectorBuf = new byte[sectorSize];
-        int writtenSectors = 0;
-
-        while (writtenSectors < sectorCount)
+        int written = await WriteWhenCompleteAsync(outputIsoPath, async dest =>
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            int sectorSize = info.SectorSizeBytes;
+            int sectorCount = info.SectorCount;
+            byte[] sectorBuf = new byte[sectorSize];
+            int writtenSectors = 0;
 
-            int readTotal = 0;
-            while (readTotal < sectorSize)
+            while (writtenSectors < sectorCount)
             {
-                int r = await src.ReadAsync(sectorBuf.AsMemory(readTotal, sectorSize - readTotal), cancellationToken).ConfigureAwait(false);
-                if (r == 0) break;
-                readTotal += r;
+                cancellationToken.ThrowIfCancellationRequested();
+
+                int readTotal = 0;
+                while (readTotal < sectorSize)
+                {
+                    int r = await src.ReadAsync(sectorBuf.AsMemory(readTotal, sectorSize - readTotal), cancellationToken).ConfigureAwait(false);
+                    if (r == 0) break;
+                    readTotal += r;
+                }
+
+                if (readTotal == 0) break;
+                if (readTotal < sectorSize)
+                {
+                    Array.Clear(sectorBuf, readTotal, sectorSize - readTotal);
+                }
+
+                if (IsMode2Form2Sector(sectorBuf, sectorSize))
+                {
+                    throw new InvalidDataException($"'{Path.GetFileName(cuePath)}' contains Mode 2 Form 2 sectors (2,324 bytes/sector), which cannot be converted to a 2,048-byte ISO.");
+                }
+
+                int userOffset = GetUserDataOffset(sectorBuf, sectorSize);
+                await dest.WriteAsync(sectorBuf.AsMemory(userOffset, OpticalConstants.DataSectorSize), cancellationToken).ConfigureAwait(false);
+                writtenSectors++;
+
+                if (progress != null && (writtenSectors % 64 == 0 || writtenSectors == sectorCount))
+                {
+                    progress.Report(Math.Min(1.0, (double)writtenSectors / sectorCount));
+                }
             }
 
-            if (readTotal == 0) break;
-            if (readTotal < sectorSize)
-            {
-                Array.Clear(sectorBuf, readTotal, sectorSize - readTotal);
-            }
+            await dest.FlushAsync(cancellationToken).ConfigureAwait(false);
+            return writtenSectors;
+        }).ConfigureAwait(false);
 
-            if (IsMode2Form2Sector(sectorBuf, sectorSize))
-            {
-                throw new InvalidDataException($"'{Path.GetFileName(cuePath)}' contains Mode 2 Form 2 sectors (2,324 bytes/sector), which cannot be converted to a 2,048-byte ISO.");
-            }
-
-            int userOffset = GetUserDataOffset(sectorBuf, sectorSize);
-            await dest.WriteAsync(sectorBuf.AsMemory(userOffset, OpticalConstants.DataSectorSize), cancellationToken).ConfigureAwait(false);
-            writtenSectors++;
-
-            if (progress != null && (writtenSectors % 64 == 0 || writtenSectors == sectorCount))
-            {
-                progress.Report(Math.Min(1.0, (double)writtenSectors / sectorCount));
-            }
-        }
-
-        await dest.FlushAsync(cancellationToken).ConfigureAwait(false);
         progress?.Report(1.0);
-        return writtenSectors;
+        return written;
     }
 
     /// <summary>

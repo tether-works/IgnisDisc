@@ -409,4 +409,144 @@ public sealed class LegacyImageValidationTests : IDisposable
             LegacyDiscImageConverter.ConvertBinCueToIsoAsync(form2Cue, Path.Combine(_dir, "form2.iso")));
         Assert.Throws<InvalidDataException>(() => LegacyDiscImageConverter.OpenCueIsoUserDataStream(form2Cue));
     }
+
+    /// <summary>Data sectors followed by one Mode 2 Form 2 sector, so the conversion fails part way through.</summary>
+    private string WriteCueThatFailsPartWay()
+    {
+        byte[] raw = new byte[40 * OpticalConstants.RawSectorSize];
+        for (int i = 0; i < 40; i++)
+        {
+            Span<byte> sector = raw.AsSpan(i * OpticalConstants.RawSectorSize, OpticalConstants.RawSectorSize);
+            sector.Slice(1, 10).Fill(0xFF);
+            sector[15] = 2;
+            if (i == 16)
+            {
+                sector[24] = 1;
+                "CD001"u8.CopyTo(sector.Slice(25));
+            }
+
+            if (i == 39)
+            {
+                sector[18] = 0x20;
+                sector[22] = 0x20;
+            }
+        }
+
+        File.WriteAllBytes(Path.Combine(_dir, "late.bin"), raw);
+        string cue = Path.Combine(_dir, "late.cue");
+        File.WriteAllText(cue, "FILE \"late.bin\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n");
+        return cue;
+    }
+
+    [Theory]
+    [InlineData("late.cue")]
+    [InlineData("late.bin")]
+    public async Task FailedConversion_LeavesNoCutOffImage_AndKeepsAnExistingFile(string source)
+    {
+        WriteCueThatFailsPartWay();
+        string input = Path.Combine(_dir, source);
+        string output = Path.Combine(_dir, "out.iso");
+        Task Convert() => source.EndsWith(".cue", StringComparison.Ordinal)
+            ? LegacyDiscImageConverter.ConvertBinCueToIsoAsync(input, output)
+            : LegacyDiscImageConverter.ConvertToIsoAsync(input, output);
+
+        await Assert.ThrowsAsync<InvalidDataException>(Convert);
+        Assert.Equal(["late.bin", "late.cue"], Directory.GetFiles(_dir).Select(Path.GetFileName).Order());
+
+        File.WriteAllText(output, "the earlier good image");
+        await Assert.ThrowsAsync<InvalidDataException>(Convert);
+        Assert.Equal("the earlier good image", File.ReadAllText(output));
+    }
+
+    [Fact]
+    public async Task CancelledBinCueConversion_LeavesNeitherFile()
+    {
+        string iso = Path.Combine(_dir, "src.iso");
+        File.WriteAllBytes(iso, MakeIso(40));
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            LegacyDiscImageConverter.ConvertImageToBinCueAsync(iso, Path.Combine(_dir, "o.bin"), cancellationToken: cancelled.Token));
+        Assert.Equal(["src.iso"], Directory.GetFiles(_dir).Select(Path.GetFileName));
+    }
+
+    /// <summary>
+    /// Appends a disc-at-once trailer with the chunk order, record layout and constant bytes read from three .nrg files
+    /// from outside this project (two archived driver CDs and the audio sample in libcdio 2.1.0): CUEX, DAOX, SINF, MTYP, END!, NER5.
+    /// </summary>
+    private string WriteNeroDaoImage(string name, byte[] payload, ushort sectorSize, byte mode, params (long Index0, long Index1, long End)[] tracks)
+    {
+        using var ms = new MemoryStream();
+        void U32(uint v) { Span<byte> b = stackalloc byte[4]; System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(b, v); ms.Write(b); }
+        void U64(long v) { Span<byte> b = stackalloc byte[8]; System.Buffers.Binary.BinaryPrimitives.WriteInt64BigEndian(b, v); ms.Write(b); }
+
+        ms.Write(payload);
+        ms.Write("CUEX"u8);
+        U32(16);
+        ms.Write(Convert.FromHexString("41000000FFFFFF6A41AA010000000000"));
+        ms.Write("DAOX"u8);
+        U32((uint)(22 + (42 * tracks.Length)));
+        U32((uint)(22 + (42 * tracks.Length)));
+        ms.Write(new byte[14]);
+        ms.Write([0x00, 0x00, 0x01, (byte)tracks.Length]);
+        foreach (var (index0, index1, end) in tracks)
+        {
+            ms.Write(new byte[12]);
+            ms.Write([(byte)(sectorSize >> 8), (byte)sectorSize, mode, 0x00, 0x00, 0x01]);
+            U64(index0);
+            U64(index1);
+            U64(end);
+        }
+
+        ms.Write("SINF"u8);
+        U32(4);
+        U32((uint)tracks.Length);
+        ms.Write("MTYP"u8);
+        U32(4);
+        U32(1);
+        ms.Write("END!"u8);
+        U32(0);
+        ms.Write("NER5"u8);
+        U64(payload.Length);
+
+        string path = Path.Combine(_dir, name);
+        File.WriteAllBytes(path, ms.ToArray());
+        return path;
+    }
+
+    [Fact]
+    public void NeroDaoTrailer_DataTrack_StartsAtIndex1_AfterTheStoredPregap()
+    {
+        const int pregap = 150 * OpticalConstants.DataSectorSize;
+        byte[] iso = MakeIso(40);
+        byte[] payload = [.. new byte[pregap], .. iso];
+        string nrg = WriteNeroDaoImage("dao-data.nrg", payload, OpticalConstants.DataSectorSize, mode: 0, (0, pregap, payload.Length));
+
+        var info = LegacyDiscImageConverter.Inspect(nrg);
+
+        Assert.Equal(pregap, info.PayloadOffsetBytes);
+        Assert.Equal(40, info.SectorCount);
+        Assert.Equal(OpticalConstants.DataSectorSize, info.SectorSizeBytes);
+        Assert.False(info.IsAudioDisc);
+        using var stream = LegacyDiscImageConverter.OpenIsoUserDataStream(info);
+        byte[] read = new byte[iso.Length];
+        stream.ReadExactly(read);
+        Assert.Equal(iso, read);
+    }
+
+    [Fact]
+    public void NeroDaoTrailer_AudioTracks_CountOnlyTheAudioAfterEachIndex1()
+    {
+        // Offsets of the real two-track sample: 300 sectors before track 1, 75 sectors of pre-gap before track 2.
+        string nrg = WriteNeroDaoImage("dao-audio.nrg", new byte[452 * OpticalConstants.RawSectorSize], OpticalConstants.RawSectorSize, mode: 7,
+            (0, 705_600, 882_000), (882_000, 1_058_400, 1_063_104));
+
+        var info = LegacyDiscImageConverter.Inspect(nrg);
+
+        Assert.True(info.IsAudioDisc);
+        Assert.Equal(2, info.TrackCount);
+        Assert.Equal(705_600, info.PayloadOffsetBytes);
+        Assert.Equal(75 + 2, info.SectorCount);
+    }
 }
