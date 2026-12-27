@@ -510,6 +510,7 @@ public sealed class CtdbRepairTests : IDisposable
 
         Assert.Equal("NOT accurate (0/51 submissions match)", CtdbRepairResult.DescribeMismatch(repair, 51));
         Assert.Equal("NOT accurate (0/51 submissions match)", CtdbRepairResult.DescribeMismatch(null, 51));
+        Assert.Equal("51 suspect sector(s) - check AccurateRip or re-rip", CtdbRepairResult.DescribeSuspectSectors(null, 51));
     }
 
     // ---- Helpers ------------------------------------------------------------------------------------------

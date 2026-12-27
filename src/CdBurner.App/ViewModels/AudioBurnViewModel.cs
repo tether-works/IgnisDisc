@@ -5381,7 +5381,7 @@ public class AudioBurnViewModel : ObservableObject, IDisposable
                         : "  Secure Mode:      requested, but the drive does not report C2 error pointers (plain read used)");
                     foreach (var t in ripResult.TrackInfos.Where(t => t.SuspectSectors > 0))
                     {
-                        sb.AppendLine($"    Track {t.TrackNumber:D2}: {t.SuspectSectors} suspect sector(s) - check AccurateRip or re-rip");
+                        sb.AppendLine($"    Track {t.TrackNumber:D2}: {CtdbRepairResult.DescribeSuspectSectors(ctdbRepair, t.SuspectSectors)}");
                     }
                 }
                 if (ripResult.BadSectorLbas.Count > 0)

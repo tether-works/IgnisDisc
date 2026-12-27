@@ -2995,7 +2995,7 @@ public static partial class CliCommandRunner
                 : "  Secure Mode:      the drive does not report C2 error pointers, so a plain read was used");
             foreach (var t in result.TrackInfos.Where(t => t.SuspectSectors > 0))
             {
-                stdout.WriteLine($"    Track {t.TrackNumber:D2}: {t.SuspectSectors} suspect sector(s) - check AccurateRip or re-rip");
+                stdout.WriteLine($"    Track {t.TrackNumber:D2}: {CtdbRepairResult.DescribeSuspectSectors(ctdbRepair, t.SuspectSectors)}");
             }
         }
         if (result.BadSectorLbas.Count > 0)

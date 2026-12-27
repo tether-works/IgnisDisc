@@ -89,6 +89,15 @@ public sealed record CtdbRepairResult(
             ? $"matches at a read offset {offset:+#;-#} samples away{(repair.Status == CtdbRepairStatus.Repaired ? " after the repair" : "")}"
             : $"NOT accurate (0/{totalSubmissions} submissions match)";
 
+    /// <summary>
+    /// What to say about sectors that were still suspect after the re-reads. Once the repaired audio reproduces a
+    /// database entry there is nothing left to re-rip, so the advice would only make a good rip look bad.
+    /// </summary>
+    public static string DescribeSuspectSectors(CtdbRepairResult? repair, int suspectSectors) =>
+        repair?.Status == CtdbRepairStatus.Repaired
+            ? $"{suspectSectors} suspect sector(s) when read; the audio matches the database after the CTDB repair"
+            : $"{suspectSectors} suspect sector(s) - check AccurateRip or re-rip";
+
     /// <summary>One line per corrected track for text reports.</summary>
     public IEnumerable<string> DescribeTracks() => CorrectedTracks.Select(t =>
         $"Track {t.TrackNumber:D2}: {t.CorrectedSamples} sample(s) corrected, AccurateRip " +

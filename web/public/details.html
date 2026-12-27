@@ -7,7 +7,7 @@
   <title>IgnisDisc Optical Studio — Test Notes &amp; Technical Details</title>
   <meta name="description" content="Full test notes for every IgnisDisc feature (which discs, drives and players each was checked on) and the technical details of its disc image builder, drive access and direct drive-command writer." />
   <link rel="icon" type="image/x-icon" href="/assets/IgnisDisc.ico" />
-  <link rel="stylesheet" href="/styles.css?v=1.20" />
+  <link rel="stylesheet" href="/styles.css?v=1.21" />
 </head>
 <body>
   <!-- Top Bar -->
@@ -21,7 +21,7 @@
         <span>Details</span>
       </div>
       <div class="telemetry-meta">
-        <div class="telemetry-cell">REV: <span id="navVersion">v1.20</span></div>
+        <div class="telemetry-cell">REV: <span id="navVersion">v1.21</span></div>
         <div class="telemetry-cell">SRC: <a href="https://github.com/tether-works/IgnisDisc" target="_blank" rel="noopener">GITHUB</a></div>
       </div>
     </div>
@@ -135,6 +135,7 @@
             <li>Rips are also compared with the CUETools Database (CTDB); one that differs is repaired from CTDB parity, and the fix is kept only when AccurateRip then matches.</li>
             <li>The check is on by default since version 1.20; <code>--no-verify-ctdb</code> or the check box turns it off.</li>
             <li>The disc with read errors was repaired this way on 2026-12-26: 45 sectors the drive could not read cleanly, 4,618 samples corrected in two tracks, and all 13 tracks then matched AccurateRip.</li>
+            <li>On 2026-12-27 the same disc was ripped twice more with default options and no read offset set: the drive misread it differently each time, and both repaired rips have identical audio.</li>
             <li>That is one damaged disc on one drive; damage beyond what the parity can correct is reported and the files are left as they were read</li>
           </ul>
         </div>
@@ -357,7 +358,7 @@
     <!-- Footer Strip -->
     <footer class="datasheet-footer">
       <div>
-        <strong>IgnisDisc v1.20</strong> · Published by <a href="https://tetherworks.dev">tetherworks</a> · GPL-3.0-or-later License · Zero Telemetry, Zero Cookies, Zero Third-Party Requests
+        <strong>IgnisDisc v1.21</strong> · Published by <a href="https://tetherworks.dev">tetherworks</a> · GPL-3.0-or-later License · Zero Telemetry, Zero Cookies, Zero Third-Party Requests
       </div>
       <div class="footer-links">
         <a href="/">MAIN PAGE</a>

@@ -151,6 +151,22 @@ public sealed class RipLogAndStreamingFlacTests : IDisposable
     }
 
     [Fact]
+    public void RipLogStatus_SaysTheDamagedSectorsWereRepaired_OnlyAfterAConfirmedRepair()
+    {
+        const string counts = "Status: Completed with 0 unreadable and 51 suspect sector(s)";
+        var repaired = CreateSampleContext();
+        var tracks = repaired.RipResult.TrackInfos.Select(t => t with { SuspectSectors = t.TrackNumber == 1 ? 51 : 0 }).ToList();
+        repaired = repaired with { RipResult = repaired.RipResult.With(tracks, repaired.RipResult.CtdbDiscCrc, null, null) };
+
+        Assert.Contains(counts + " when read; the audio matches the database after the CTDB repair\r\n", RipLogFormatter.Format(repaired));
+        Assert.Contains(counts + "\r\n", RipLogFormatter.Format(repaired with { CtdbRepair = null }));
+        Assert.Contains(counts + "\r\n", RipLogFormatter.Format(repaired with
+        {
+            CtdbRepair = new CtdbRepairResult(CtdbRepairStatus.TooMuchDamage, "Too much damage.")
+        }));
+    }
+
+    [Fact]
     public void RipLogFormatter_IncludesAllArchivalSections_AndValidatorPasses()
     {
         var context = CreateSampleContext();

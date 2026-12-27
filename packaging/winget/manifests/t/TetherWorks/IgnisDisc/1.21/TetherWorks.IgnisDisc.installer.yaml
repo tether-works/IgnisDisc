@@ -1,0 +1,57 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+
+PackageIdentifier: TetherWorks.IgnisDisc
+PackageVersion: "1.21"
+Platform:
+  - Windows.Desktop
+MinimumOSVersion: 10.0.19041.0
+InstallerType: exe
+Scope: user
+InstallModes:
+  - interactive
+  - silent
+InstallerSwitches:
+  Silent: --silent
+  SilentWithProgress: --silent
+UpgradeBehavior: install
+Commands:
+  - ignisdisc-cli
+ReleaseDate: 2026-12-27
+AppsAndFeaturesEntries:
+  - DisplayName: IgnisDisc Optical Studio
+    Publisher: tetherworks
+    DisplayVersion: "1.21"
+    ProductCode: IgnisDisc
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/tether-works/IgnisDisc/releases/download/v1.21/IgnisDisc-Setup.exe
+    InstallerSha256: 4C8B3DC260E52F89E1A90668AA294C3952B309149F1BBE487B60A422365F9A37
+ManifestType: installer
+ManifestVersion: 1.6.0
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

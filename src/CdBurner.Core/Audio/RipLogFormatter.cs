@@ -182,7 +182,9 @@ public static class RipLogFormatter
         }
         else
         {
-            AppendLineLf(body, $"Status: Completed with {badSectors} unreadable and {suspectSectors} suspect sector(s)");
+            bool repaired = context.CtdbRepair?.Status == CtdbRepairStatus.Repaired && CtdbRipCheck.UnreadableOutsideTheCheck(rip) == 0;
+            AppendLineLf(body, $"Status: Completed with {badSectors} unreadable and {suspectSectors} suspect sector(s)" +
+                (repaired ? " when read; the audio matches the database after the CTDB repair" : ""));
         }
 
         string bodyText = body.ToString();

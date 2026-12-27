@@ -154,7 +154,7 @@ public sealed class CtdbRipCheck
     /// The database leaves out the first and last 10 sectors of the audio and any hidden audio before track 1, so a
     /// match says nothing about unreadable sectors there. One more sector each side allows for the read offset.
     /// </summary>
-    private static int UnreadableOutsideTheCheck(AudioCdRipResult rip)
+    internal static int UnreadableOutsideTheCheck(AudioCdRipResult rip)
     {
         int first = rip.TrackInfos.Min(t => t.StartLba) + SectorsPerRow + 1;
         int last = rip.TrackInfos.Max(t => t.StartLba + t.SectorCount) - SectorsPerRow - 1;
