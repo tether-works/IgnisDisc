@@ -429,6 +429,9 @@ public class ArchiveViewModel : ObservableObject
         }
     }
 
+    /// <summary>Whether the tray opens after a disc was burned, and verified when that is on (Settings).</summary>
+    public bool EjectAfterBurn { get; set; }
+
     /// <summary>
     /// Indicates whether burned discs should be verified immediately after burning.
     /// </summary>
@@ -1176,9 +1179,14 @@ public class ArchiveViewModel : ObservableObject
                     }
                     else
                     {
-                        row.Status = "Burned - verification found problems";
+                        row.Status = verifyResult != null ? "Burned - verification found problems" : "Burned - not verified";
+                        result = DataBurnResult.Failed($"Disc {row.DiscNumber} was burned, but not verified as good. {StatusMessage}");
                     }
                     StatusMessage += writer; // the manifest check replaced the status line; keep which writer burned it
+                }
+                if (result.Success && EjectAfterBurn)
+                {
+                    PostBurnActionExecutor.Execute(PostBurnAction.Eject, SelectedRecorder);
                 }
             }
             else
@@ -1187,7 +1195,7 @@ public class ArchiveViewModel : ObservableObject
                 StatusMessage = $"Burn failed: {result.ErrorMessage}"
                     + (directEngine?.LastFallbackReason is { } why ? " " + why : "");
             }
-            CompletionNotice.Show(result.Success ? $"Archive disc {row.DiscNumber} finished" : $"Archive disc {row.DiscNumber} failed", StatusMessage, result.Success);
+            CompletionNotice.Show(result.Success ? $"Archive disc {row.DiscNumber} finished" : $"Archive disc {row.DiscNumber} needs attention", StatusMessage, result.Success);
 
             return result;
         }

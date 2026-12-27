@@ -58,11 +58,12 @@ Reading from physical drives uses SCSI pass-through when Windows allows it and f
 
 Download `IgnisDisc-Setup.exe` (per-user install, no admin rights) or the portable `.zip` from the Releases page.
 The builds are not code-signed yet, so Windows SmartScreen may show a warning on first run; check the SHA-256 checksum
-listed on the release page first. IgnisDisc has no telemetry. It goes online only to look up an audio CD
+listed on the release page first. IgnisDisc has no telemetry. It goes online to look up an audio CD
 (MusicBrainz titles and AccurateRip checksums — both on by default when ripping and switchable off; CUETools Database
 (CTDB) checksums and repair data — on by default when ripping since version 1.20,
-and switchable off) and, if you turn it
-on, to check GitHub for a newer release. [SECURITY.md](SECURITY.md) lists exactly what is sent.
+and switchable off), to fetch AccurateRip's list of drive read offsets when an audio CD is ripped or burned with direct
+drive commands, to download an optional tool you ask for, and, if you turn it on, to find a cover for a picture on an
+audio CD or to check GitHub for a newer release. [SECURITY.md](SECURITY.md) lists exactly what is sent.
 
 ---
 
@@ -113,7 +114,8 @@ ignisdisc-cli <command> [options]
              [--opus-bitrate <kbps>] [--aac-bitrate <kbps>] [--no-cover-lookup] [--no-folder-image] [--overwrite]
              [--read-offset <samples>] [--verify-accuraterip] [--no-verify-ctdb] [--no-ctdb-repair] [--no-secure] [--repair] [--continue-on-error] [--cover <image>]
                                                --repair rebuilds damaged audio from a session-2 PAR2 recovery session;
-                                               exit code 2 when sectors may be wrong (still suspect or unreadable)
+                                               exit code 2 when sectors may be wrong (still suspect or unreadable);
+                                               tracks already in the folder are kept: the rip stops unless --overwrite is given
   convert-audio --input <file|folder>[;...] --output <folder> --format flac|mp3|opus|aac[,...] [--recursive]
              [--naming <template>] [--mp3-bitrate <kbps> | --mp3-quality V0..V9] [--opus-bitrate <kbps>] [--aac-bitrate <kbps>] [--overwrite]
                                                Convert audio files on disk, keeping tags and cover; never writes over an input

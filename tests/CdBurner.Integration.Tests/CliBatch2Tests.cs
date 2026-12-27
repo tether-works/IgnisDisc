@@ -259,6 +259,17 @@ public sealed class CliBatch2Tests : IDisposable
         Assert.NotEqual(0, folderBlockCode);
         Assert.Contains("--overwrite", folderBlockErr);
 
+        // With --overwrite no file of the old disc is left in the new one, and other files in the folder stay.
+        string stale = Path.Combine(folderOut, "VIDEO_TS", "VTS_02_1.VOB");
+        await File.WriteAllBytesAsync(stale, new byte[2048]);
+        string notes = Path.Combine(folderOut, "notes.txt");
+        await File.WriteAllTextAsync(notes, "mine");
+        var (replaceCode, _, replaceErr) = await RunCliAsync("author-dvd", "--input", mkvPath, "--output", folderOut, "--no-menu", "--overwrite");
+        Assert.True(replaceCode == 0, replaceErr);
+        Assert.False(File.Exists(stale));
+        Assert.True(File.Exists(Path.Combine(folderOut, "VIDEO_TS", "VTS_01_1.VOB")));
+        Assert.Equal(["AUDIO_TS", "notes.txt", "VIDEO_TS"], Directory.GetFileSystemEntries(folderOut).Select(Path.GetFileName).Order(StringComparer.OrdinalIgnoreCase));
+
         // ISO output from authored VIDEO_TS
         string isoOut = Path.Combine(_tempDir, "authored.iso");
         var (isoCode, isoStdout, isoStderr) = await RunCliAsync(

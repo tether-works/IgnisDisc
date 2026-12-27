@@ -441,6 +441,7 @@ public class Imapi2BurnEngine : IBurnEngineBackend, ISecureAudioReader
                 {
                     var disposables = new List<IDisposable>();
                     System.Runtime.InteropServices.ComTypes.IStream? resultImageStream = null;
+                    bool writeStarted = false;
                     try
                     {
                         rawCd.put_Recorder(comRecorder);
@@ -509,7 +510,6 @@ public class Imapi2BurnEngine : IBurnEngineBackend, ISecureAudioReader
                             });
                         }
 
-                        bool writeStarted = false;
                         try
                         {
                             cancellationToken.ThrowIfCancellationRequested();
@@ -519,22 +519,16 @@ public class Imapi2BurnEngine : IBurnEngineBackend, ISecureAudioReader
                             ReportAudioProgress(0, "Finalizing Audio CD lead-out...");
                             completedViaDao = true;
                         }
-                        catch
-                        {
-                            if (writeStarted)
-                            {
-                                throw;
-                            }
-                        }
                         finally
                         {
                             daoReg.Dispose();
                             try { rawCd.ReleaseMedia(); } catch { }
                         }
                     }
-                    catch (Exception daoEx) when (!completedViaDao && !cancellationToken.IsCancellationRequested)
+                    catch (Exception daoEx) when (!writeStarted && !cancellationToken.IsCancellationRequested)
                     {
                         // If DAO preparation failed before writing started (e.g. drive only supports TAO), fall back to TAO below.
+                        // Once writing has started the disc may be spoiled, so that failure is reported instead.
                         Interlocked.Exchange(ref bytesWritten, 0);
                         System.Diagnostics.Trace.TraceWarning($"IgnisDisc: Disc-at-Once setup failed, falling back to Track-at-Once: {daoEx}");
                         ReportAudioProgress(0, $"Disc-at-Once is not available on this drive/media ({daoEx.Message}). Falling back to Track-at-Once (2-second gaps between tracks)...");

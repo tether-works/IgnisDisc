@@ -645,6 +645,23 @@ public sealed class ExternalToolCleanupTests : IDisposable
             ShortPathAlias.TempPathOverride.Value = null;
         }
 
+        // Characters cmd acts on: the junction must still point at this very folder.
+        string oddFolder = Path.Combine(_tempDir, "R&B^100%TEMP%!x!" + new string('e', 120));
+        Directory.CreateDirectory(oddFolder);
+        File.WriteAllText(Path.Combine(oddFolder, "marker.txt"), "here");
+        ShortPathAlias.TempPathOverride.Value = longTemp;
+        try
+        {
+            using ShortPathAlias? alias = ShortPathAlias.CreateIfNeeded(oddFolder, [Path.Combine(oddFolder, new string('a', 50) + ".bin")]);
+            Assert.NotNull(alias);
+            Assert.Equal("here", File.ReadAllText(Path.Combine(alias!.Path, "marker.txt")));
+        }
+        finally
+        {
+            ShortPathAlias.TempPathOverride.Value = null;
+        }
+        Assert.True(File.Exists(Path.Combine(oddFolder, "marker.txt")));
+
         // Hung cmd.exe: must be killed when JunctionTimeoutMsOverride elapses and return null.
         string lockFile = Path.Combine(_tempDir, "mklink_hang.lock");
         ShortPathAlias.TempPathOverride.Value = longTemp;

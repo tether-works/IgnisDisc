@@ -278,6 +278,7 @@ public sealed class NativeSessionAppendTests : IDisposable
         root.AddFile(new CompilationFile("NEW.BIN", () => new MemoryStream(Content("new", 9_000))));
         IsoUdfImageBuilder.Build(root, isoForSectorZero, new IsoBuildOptions(VolumeLabel: "AT_ZERO", IncludeUdf: false));
         byte[] notIso = Content("raw", 40 * 2048);
+        int writesBefore = drives.Sum(d => d.WriteCommandCount);
 
         foreach (bool overwrite in new[] { false, true })
         {
@@ -289,7 +290,7 @@ public sealed class NativeSessionAppendTests : IDisposable
                 Assert.False(result.Success);
                 Assert.Contains("Nothing was written to the disc", result.ErrorMessage);
                 Assert.Null(engine.LastFallbackReason);
-                Assert.Equal(0, drives[^1].WriteCommandCount);
+                Assert.Equal(writesBefore, drives.Sum(d => d.WriteCommandCount));
                 Assert.Single(medium.Sessions);
                 Assert.False(medium.IsFinalized);
                 byte[] now = new byte[firstSession.Length];

@@ -11,8 +11,12 @@ namespace CdBurner.Core.Iso;
 /// </summary>
 public static class MultiSessionManager
 {
+    /// <summary>The size the image builder records in ISO 9660 for any file that is really larger (whole sectors below 4 GiB).</summary>
+    private const long LargestIsoFileSize = 0xFFFFF800L;
+
     /// <summary>
-    /// Imports the directory tree from a previously recorded optical session on disc or disc image stream.
+    /// Imports the directory tree from a previously recorded optical session on disc or disc image stream. Throws
+    /// <see cref="NotSupportedException"/> when it holds a file too large for a later session to list.
     /// Files present in the previous session have <see cref="CompilationFile.ImportedStartLba"/> set to their
     /// on-disc LBA so they do not need to be re-written in subsequent sessions.
     /// </summary>
@@ -257,6 +261,12 @@ public static class MultiSessionManager
             {
                 int fileStartLba = file.StartLba;
                 long fileSizeBytes = file.SizeBytes;
+                if (fileSizeBytes >= LargestIsoFileSize)
+                {
+                    // The new session has no UDF, and its ISO 9660 directory could only list part of the file.
+                    throw new NotSupportedException(
+                        $"The disc holds '{file.Name}', a file of 4 GB or more. Another session would show only part of it, so none can be added to this disc.");
+                }
 
                 var compFile = new CompilationFile(
                     name: file.Name,

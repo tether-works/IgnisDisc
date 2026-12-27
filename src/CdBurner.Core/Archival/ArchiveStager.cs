@@ -281,6 +281,15 @@ public static class ArchiveStager
         foreach (var file in disc.Files)
         {
             string normalized = file.RelativePath.Replace('\\', '/').TrimStart('/');
+            string[] parts = normalized.Split('/');
+            if (parts.Length == 2 &&
+                parts[0].Equals(ArchiveManifest.RecoveryFolderName, StringComparison.OrdinalIgnoreCase) &&
+                parts[1].EndsWith(".par2", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException(
+                    $"Cannot stage '{file.RelativePath}' on disc {disc.DiscNumber}: every archive disc keeps its own PAR2 files in the {ArchiveManifest.RecoveryFolderName} folder. Rename that folder in the source, or leave its .par2 files out.");
+            }
+
             if (!seen.Add(normalized))
             {
                 throw new InvalidOperationException(
@@ -362,7 +371,14 @@ public static class ArchiveStager
                     $"The disc image would take {image:N0} sectors with its recovery data, more than the {ceilingSectors:N0} allowed.");
             }
 
-            CdBurner.Core.Utilities.ProcessAndFileCleanup.DeleteDirectoryWithRetry(recoveryFolder, recursive: true);
+            // Only par2's own files: the source may have a folder of the same name.
+            foreach (string made in Directory.GetFiles(recoveryFolder, "*.par2"))
+            {
+                if (!CdBurner.Core.Utilities.ProcessAndFileCleanup.TryDeleteFileWithRetry(made))
+                {
+                    throw new IOException($"Could not delete '{made}' to make smaller recovery data.");
+                }
+            }
             layout = layout with { RecoveryBlocks = layout.RecoveryBlocks - fewer };
         }
     }

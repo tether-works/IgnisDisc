@@ -4,6 +4,7 @@ using System.Collections.ObjectModel;
 using System.IO;
 using System.Windows.Input;
 using CdBurner.App.Mvvm;
+using CdBurner.Core.Burning;
 using CdBurner.Core;
 using CdBurner.Core.Abstractions;
 using CdBurner.Core.Compilation;
@@ -650,15 +651,24 @@ public class MainViewModel : ObservableObject, IDisposable
         if (_imageStudio != null)
         {
             _imageStudio.VerifyAfterBurn = _settings.VerifyAfterBurnByDefault;
+            if (_imageStudio.SelectedPostBurnAction is PostBurnAction.None or PostBurnAction.Eject)
+            {
+                _imageStudio.SelectedPostBurnAction = _settings.EjectAfterBurnByDefault ? PostBurnAction.Eject : PostBurnAction.None;
+            }
         }
 
         if (_archive != null)
         {
             _archive.VerifyAfterBurn = _settings.VerifyAfterBurnByDefault;
+            _archive.EjectAfterBurn = _settings.EjectAfterBurnByDefault;
             _archive.RefreshPar2Status();
         }
 
-        _audioBurn?.ApplyRipSettings(_settings.SettingsService.CurrentSettings);
+        if (_audioBurn != null)
+        {
+            _audioBurn.EjectAfterBurn = _settings.EjectAfterBurnByDefault;
+            _audioBurn.ApplyRipSettings(_settings.SettingsService.CurrentSettings);
+        }
 
         if (_dvdVideo != null)
         {

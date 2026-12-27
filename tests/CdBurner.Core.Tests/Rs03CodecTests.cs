@@ -335,6 +335,52 @@ public sealed class Rs03CodecTests : IDisposable
         Assert.Equal(smallSectors, reusedDetected);
     }
 
+    [Theory]
+    [InlineData(Rs03Mode.EccFile)]
+    [InlineData(Rs03Mode.AugmentedImage)]
+    public async Task CancelledCreate_LeavesTheImageAsItWas_AndNoEccFile(Rs03Mode mode)
+    {
+        string isoPath = BuildSampleIso($"cancel_{mode}.iso", fileCount: 6, fileSize: 20_000);
+        using (var tail = new FileStream(isoPath, FileMode.Append))
+        {
+            tail.Write(new byte[100]); // an incomplete last sector, which augmenting pads
+        }
+        byte[] before = File.ReadAllBytes(isoPath);
+        using var cts = new CancellationTokenSource();
+        var options = new Rs03CreateOptions
+        {
+            Mode = mode,
+            ParityRoots = mode == Rs03Mode.EccFile ? 32 : null,
+            MediumCapacitySectors = mode == Rs03Mode.AugmentedImage ? 60 * 255 : null,
+            MediaType = DiscMediaType.CdR
+        };
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            Rs03Codec.CreateAsync(isoPath, options, new CancelOnProgress(cts), cts.Token));
+
+        Assert.Equal(before, File.ReadAllBytes(isoPath));
+        Assert.Equal([isoPath], Directory.GetFiles(_tempDir));
+        Assert.True((await Rs03Codec.CreateAsync(isoPath, options)).Success);
+    }
+
+    [Fact]
+    public async Task EccFileBelongsToImage_TellsAnotherImageApart()
+    {
+        string first = BuildSampleIso("first.iso", fileCount: 4, fileSize: 9_000);
+        string second = BuildSampleIso("second.iso", fileCount: 5, fileSize: 9_000);
+        string ecc = (await Rs03Codec.CreateAsync(first, new Rs03CreateOptions { Mode = Rs03Mode.EccFile, ParityRoots = 32 })).EccFilePath!;
+
+        Assert.True(Rs03Codec.EccFileBelongsToImage(first, ecc));
+        Assert.False(Rs03Codec.EccFileBelongsToImage(second, ecc));
+        File.WriteAllBytes(ecc, new byte[10]);
+        Assert.False(Rs03Codec.EccFileBelongsToImage(first, ecc));
+    }
+
+    private sealed class CancelOnProgress(CancellationTokenSource cts) : IProgress<double>
+    {
+        public void Report(double value) => cts.Cancel();
+    }
+
     private string BuildSampleIso(string fileName, int fileCount, int fileSize)
     {
         string srcDir = Path.Combine(_tempDir, Path.GetFileNameWithoutExtension(fileName) + "_src");

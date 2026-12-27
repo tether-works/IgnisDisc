@@ -155,7 +155,7 @@ public static class RipLogFormatter
             {
                 string verdictText = dm.Matched
                     ? $"Accurate (confidence {dm.Confidence}/{dm.TotalSubmissions})"
-                    : $"NOT accurate (0/{dm.TotalSubmissions} submissions match)";
+                    : UpperFirst(CtdbRepairResult.DescribeMismatch(context.CtdbRepair, dm.TotalSubmissions));
                 AppendLineLf(body, $"     Disc verdict   {verdictText}");
             }
             if (context.CtdbRepair is { } repair)
@@ -412,11 +412,13 @@ public static class RipLogFormatter
         }
         else
         {
-            status = $"NOT accurate (0/{verdict.TotalSubmissions} submissions match)";
+            status = UpperFirst(CtdbRepairResult.DescribeMismatch(context.CtdbRepair, verdict.TotalSubmissions));
         }
 
         return $"{status}  [ctdb {track.CtdbTrackCrc:x8}]";
     }
+
+    private static string UpperFirst(string text) => char.ToUpperInvariant(text[0]) + text[1..];
 
     internal static string FormatEacMsf(int frames)
     {

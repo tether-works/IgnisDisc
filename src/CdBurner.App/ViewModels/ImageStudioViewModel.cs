@@ -1944,7 +1944,15 @@ public class ImageStudioViewModel : ObservableObject, IDisposable
 
                 if (CreateRs03Parity)
                 {
-                    bool alreadyHasEcc = !UseRs03AugmentedMode && File.Exists(SourceImagePath + ".ecc");
+                    string eccPath = SourceImagePath + ".ecc";
+                    bool alreadyHasEcc = !UseRs03AugmentedMode && File.Exists(eccPath);
+                    if (alreadyHasEcc && !Rs03Codec.EccFileBelongsToImage(SourceImagePath, eccPath))
+                    {
+                        string kept = $"{eccPath}.{DateTime.Now:yyyyMMdd-HHmmss}.old";
+                        File.Move(eccPath, kept);
+                        AppendLog($"'{Path.GetFileName(eccPath)}' was made for another image; kept as '{Path.GetFileName(kept)}' and new parity is created.");
+                        alreadyHasEcc = false;
+                    }
                     bool alreadyAugmented = UseRs03AugmentedMode && Rs03Codec.TryInspectAugmentedImage(SourceImagePath, out _, out _);
                     if (!alreadyHasEcc && !alreadyAugmented)
                     {
@@ -2157,6 +2165,35 @@ public class ImageStudioViewModel : ObservableObject, IDisposable
         }
     }
 
+    /// <summary>Reports a multi-drive burn that stopped as a whole, before any drive had a result of its own.</summary>
+    private MultiDriveBurnResult StoppedMultiDriveBurn(IReadOnlyList<MultiDriveTargetItem> targets, BurnOperationResult why)
+    {
+        bool cancelled = why.Status == BurnStatus.Cancelled;
+        string message = why.ErrorMessage ?? "Burn cancelled.";
+        var stopped = new MultiDriveBurnResult
+        {
+            Results = targets.Select(t => new MultiDriveTargetResult
+            {
+                DriveId = t.DriveId,
+                Recorder = t.Recorder,
+                Status = cancelled ? MultiDriveBurnStatus.Cancelled : MultiDriveBurnStatus.Failed,
+                Success = false,
+                BurnResult = why,
+                ErrorMessage = message
+            }).ToList(),
+            SummaryMessage = message
+        };
+        foreach (var (target, result) in targets.Zip(stopped.Results))
+        {
+            UiDispatch.InvokeOrMarshal(() => target.ApplyResult(result));
+        }
+        LastBurnResult = why;
+        LastMultiDriveResult = stopped;
+        StatusMessage = message;
+        AppendLog(message);
+        return stopped;
+    }
+
     /// <summary>
     /// Burns the current source image simultaneously to multiple selected target drives.
     /// </summary>
@@ -2330,7 +2367,7 @@ public class ImageStudioViewModel : ObservableObject, IDisposable
                 {
                     UiDispatch.InvokeOrMarshal(() => row.ApplyResult(r));
                 }
-                if (SelectedPostBurnAction != PostBurnAction.ShutDown)
+                if (SelectedPostBurnAction != PostBurnAction.ShutDown && r.Success)
                 {
                     PostBurnActionExecutor.Execute(SelectedPostBurnAction, r.Recorder, shutdownInitiator: _shutdownInitiator);
                 }
@@ -2352,6 +2389,14 @@ public class ImageStudioViewModel : ObservableObject, IDisposable
                 StatusMessage,
                 multiResult.AllSucceeded);
             return multiResult;
+        }
+        catch (OperationCanceledException)
+        {
+            return StoppedMultiDriveBurn(chosenTargets, BurnOperationResult.CancelledResult(Strings.StatusImageStudioImageBurnCancelledByUser));
+        }
+        catch (Exception ex)
+        {
+            return StoppedMultiDriveBurn(chosenTargets, BurnOperationResult.Failed($"Burn error: {ex.Message}"));
         }
         finally
         {

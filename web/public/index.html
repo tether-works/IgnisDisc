@@ -226,7 +226,7 @@ PS C:\&gt; ignisdisc-cli.exe burn-audio --drive H: --tracks album\album.cue --da
       <div class="cell">
         <h2 class="section-heading section-heading-cell">Command line</h2>
         <p class="spec-lead">
-          <code>ignisdisc-cli.exe</code> has 40 commands. Every command accepts <code>--json</code> for machine-readable output and exits with code <code>0</code> on success.
+          <code>ignisdisc-cli.exe</code> has 51 commands. Every command accepts <code>--json</code> for machine-readable output and exits with code <code>0</code> on success.
         </p>
         <div class="table-scroll">
           <table class="spec-table">
@@ -256,6 +256,18 @@ PS C:\&gt; ignisdisc-cli.exe burn-audio --drive H: --tracks album\album.cue --da
               <tr>
                 <td><code>load</code></td>
                 <td><code>--drive &lt;id&gt;</code> — Close a motorised tray and wait until the drive is ready</td>
+              </tr>
+              <tr>
+                <td><code>virtual-mount</code></td>
+                <td><code>--drive &lt;id&gt; (--blank &lt;type&gt; | --image &lt;path&gt;)</code> — Put a blank or an image in a virtual drive</td>
+              </tr>
+              <tr>
+                <td><code>virtual-eject</code></td>
+                <td><code>--drive &lt;id&gt;</code> — Empty a virtual drive</td>
+              </tr>
+              <tr>
+                <td><code>virtual-status</code></td>
+                <td><code>[--drive &lt;id&gt;]</code> — Show what the virtual drives hold</td>
               </tr>
               <tr>
                 <td><code>build-iso</code></td>
@@ -292,6 +304,14 @@ PS C:\&gt; ignisdisc-cli.exe burn-audio --drive H: --tracks album\album.cue --da
               <tr>
                 <td><code>image-info</code></td>
                 <td><code>--image &lt;file&gt;</code> — Inspect an ISO, CUE/BIN, NRG, MDF/MDS, CCD/IMG or CDI disc image</td>
+              </tr>
+              <tr>
+                <td><code>browse-image</code></td>
+                <td><code>--image &lt;file&gt;</code> or <code>--drive &lt;id&gt;</code> — List the files in an image or on a disc</td>
+              </tr>
+              <tr>
+                <td><code>extract-image</code></td>
+                <td><code>--image &lt;file&gt; --out &lt;dir&gt; [--entry &lt;path&gt;] [--overwrite]</code> — Copy files out of an image</td>
               </tr>
               <tr>
                 <td><code>convert-image</code></td>
@@ -338,6 +358,10 @@ PS C:\&gt; ignisdisc-cli.exe burn-audio --drive H: --tracks album\album.cue --da
                 <td><code>--source &lt;id&gt; [--target &lt;id&gt;] [--copies &lt;n&gt;] [--speed &lt;X|max&gt;] [--raw] [--native [--log-dir &lt;dir&gt;]] [--allow-suspect] [--keep-image &lt;dir&gt;] [--wait-minutes &lt;n&gt;]</code></td>
               </tr>
               <tr>
+                <td><code>duplicate</code></td>
+                <td><code>--drives &lt;id1,id2,...&gt; (--source &lt;id&gt; | --iso &lt;file&gt; | --tracks &lt;files|cue&gt; | --disc &lt;dir&gt;)</code> — Burn the same disc in several drives at once</td>
+              </tr>
+              <tr>
                 <td><code>check-disc</code></td>
                 <td><code>--drive &lt;id&gt; [--compare &lt;discNN.HEALTH.json&gt;]</code> — Read a CD once with C2 error pointers, or compare against a health certificate</td>
               </tr>
@@ -358,12 +382,24 @@ PS C:\&gt; ignisdisc-cli.exe burn-audio --drive H: --tracks album\album.cue --da
                 <td><code>--path &lt;dir|drive&gt;</code> — Check an archive disc against its SHA-256 manifest</td>
               </tr>
               <tr>
+                <td><code>archive-rebuild</code></td>
+                <td><code>--discs &lt;path1;path2;...&gt; --disc &lt;k&gt; --out &lt;dir&gt;</code> — Rebuild a lost archive disc from the others and the parity discs</td>
+              </tr>
+              <tr>
+                <td><code>archive</code></td>
+                <td><code>stage | burn | verify | rebuild | recover [options]</code> — The archive commands under one name</td>
+              </tr>
+              <tr>
                 <td><code>recover</code></td>
                 <td><code>(--drive &lt;id&gt; | --image &lt;iso&gt;) --out &lt;dir&gt; [--retries N] [--keep-image]</code> — Copy the files off a damaged archive disc and rebuild them with par2</td>
               </tr>
               <tr>
                 <td><code>repair-par2</code></td>
                 <td><code>--path &lt;dir&gt; [--par2 &lt;path&gt;] [--delete-backups]</code> — Verify and repair a folder in place using its PAR2 recovery set</td>
+              </tr>
+              <tr>
+                <td><code>ecc-rs03</code></td>
+                <td>Create, check and use RS03 error correction data for a disc image</td>
               </tr>
               <tr>
                 <td><code>verify</code></td>
@@ -376,6 +412,10 @@ PS C:\&gt; ignisdisc-cli.exe burn-audio --drive H: --tracks album\album.cue --da
               <tr>
                 <td><code>scan</code></td>
                 <td><code>--drive &lt;id&gt; [--block-size &lt;sectors&gt;] [--csv &lt;file&gt;]</code> — Surface scan with read-speed curve</td>
+              </tr>
+              <tr>
+                <td><code>quality-scan</code></td>
+                <td><code>--drive &lt;id&gt; [--out &lt;file.json&gt;] [--svg &lt;file.svg&gt;] [--speed &lt;X|max&gt;]</code> — Error-rate scan on drives that support it</td>
               </tr>
               <tr>
                 <td><code>book-type</code></td>
@@ -496,7 +536,7 @@ PS C:\&gt; ignisdisc-cli.exe burn-audio --drive H: --tracks album\album.cue --da
               <tr><td>Disc images</td><td>Own builder for ISO 9660 + Joliet + UDF bridge volumes (UDF 1.02 by default, 1.50 to 2.60 on request), El Torito BIOS/UEFI boot images, optional <code>SHA256SUMS</code> / <code>BLAKE3SUMS</code> lists. Reads and converts <code>.nrg</code>, <code>.mdf</code>/<code>.mds</code>, <code>.ccd</code>/<code>.img</code> and <code>.cdi</code></td></tr>
               <tr><td>DVD-Video</td><td><code>IFO</code> and <code>NAV</code> pack tables, still-frame title menu, 5-minute chapters, English subtitles from <code>.srt</code> or the optional <code>whisper.cpp</code> download, layer break on a cell boundary for dual-layer DVD-9</td></tr>
               <tr><td>Audio CDs</td><td>BS.1770-4 <code>-18 LUFS</code> gated loudness normalisation; gapless lossy decoding through the optional FFmpeg download</td></tr>
-              <tr><td>Writing</td><td>Windows IMAPIv2 by default for data discs and single-layer DVD±R. In the app, audio CDs (drives that report Session-at-Once), dual-layer DVD-Video, and DVD-RW (also with <code>burn-data</code> and <code>burn-iso</code>) use IgnisDisc's own SCSI MMC commands by default; <code>--native</code> on the command line</td></tr>
+              <tr><td>Writing</td><td>IgnisDisc's own SCSI MMC commands by default for CD-R, CD-RW, DVD-R, DVD+R, DVD-RW and DVD+RW data discs and images, audio CDs burned in the app (drives that offer Session-at-Once) and dual-layer DVD-Video burned in the app. Windows IMAPIv2 for everything else, and whenever a drive cannot be written directly; <code>--windows-writer</code> or a setting picks it for all discs</td></tr>
               <tr><td>Reading &amp; checks</td><td>Win32 SCSI pass-through: 294-byte C2 error pointers, AccurateRip checksums and read-offset detection. After a burn, a sector-by-sector comparison read from the disc, not the drive's buffer</td></tr>
               <tr><td>Archives</td><td>Per-disc SHA-256 manifests; PAR2 recovery split over inner, middle and outer zones, each with a copy of the volume descriptor</td></tr>
               <tr><td>Testing</td><td>In-memory virtual drives stand in for hardware in the test suite</td></tr>
@@ -525,7 +565,7 @@ PS C:\&gt; ignisdisc-cli.exe burn-audio --drive H: --tracks album\album.cue --da
       <div class="cell">
         <h2 class="spec-module-title">Privacy &amp; open-source license</h2>
         <p class="spec-lead">
-          This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it (optional MusicBrainz/AccurateRip/CUETools Database (CTDB) disc TOC lookups, Cover Art Archive cover downloads and CTDB repair-data downloads when ripping an audio CD, opt-in GitHub release checks, and the FFmpeg, par2 and subtitle tool downloads you start yourself; see <a href="https://github.com/tether-works/IgnisDisc/blob/master/SECURITY.md" target="_blank" rel="noopener">SECURITY.md</a>).
+          This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it (optional MusicBrainz/AccurateRip/CUETools Database (CTDB) disc TOC lookups, Cover Art Archive cover downloads and CTDB repair-data downloads when ripping an audio CD, the AccurateRip drive offset list, an opt-in cover search for a picture on an audio CD, opt-in GitHub release checks, and the FFmpeg, par2 and subtitle tool downloads you start yourself; see <a href="https://github.com/tether-works/IgnisDisc/blob/master/SECURITY.md" target="_blank" rel="noopener">SECURITY.md</a>).
         </p>
         <ul class="spec-module-list">
           <li><strong>Source license:</strong> GNU General Public License v3.0 or later (<code>GPL-3.0-or-later</code>).</li>

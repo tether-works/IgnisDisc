@@ -55,6 +55,12 @@ public sealed class BdmvCliAndViewModelTests : IDisposable
         }
     }
 
+    private sealed class NoEncoders : IExternalToolRunner
+    {
+        public Task<int> RunAsync(string executablePath, IReadOnlyList<string> arguments, string workingDirectory, Action<string>? onOutputLine, CancellationToken cancellationToken) =>
+            Task.FromResult(0);
+    }
+
     private string Movie(string name = "movie.mp4")
     {
         string path = Path.Combine(_dir, name);
@@ -155,6 +161,18 @@ public sealed class BdmvCliAndViewModelTests : IDisposable
         Assert.NotEqual(0, again.Exit);
         Assert.Contains("--overwrite", again.Err);
         Assert.Equal(0, (await RunCliAsync("author-bdmv", "--input", movie, "--output", outDir, "--ffmpeg", FakeExe(), "--overwrite")).Exit);
+
+        // A replacement that fails leaves the disc that was there, and an input inside it is refused.
+        string stream = Path.Combine(outDir, "BDMV", "STREAM", "00000.m2ts");
+        CliCommandRunner.BdmvToolRunnerOverride.Value = new NoEncoders();
+        Assert.NotEqual(0, (await RunCliAsync("author-bdmv", "--input", movie, "--output", outDir, "--ffmpeg", FakeExe(), "--overwrite")).Exit);
+        Assert.True(File.Exists(stream));
+        CliCommandRunner.BdmvToolRunnerOverride.Value = new FakeFfmpeg();
+        var inside = await RunCliAsync("author-bdmv", "--input", stream, "--output", outDir, "--ffmpeg", FakeExe(), "--overwrite");
+        Assert.NotEqual(0, inside.Exit);
+        Assert.Contains("overlap", inside.Err);
+        Assert.True(File.Exists(stream));
+        Assert.Equal(["BDMV", "CERTIFICATE"], Directory.GetFileSystemEntries(outDir).Select(Path.GetFileName).Order());
 
         var badRate = await RunCliAsync("author-bdmv", "--input", movie, "--output", Path.Combine(_dir, "x"), "--video-format", "1080p", "--frame-rate", "25");
         Assert.NotEqual(0, badRate.Exit);

@@ -357,6 +357,33 @@ public class DataBurnService
         return await ExecuteBurnPipelineAsync(recorder, imageStream, burnOptions, estimatedSectors, progress, cancellationToken);
     }
 
+    /// <summary>
+    /// Where the image's ISO 9660 volume says its root directory is, or null when it has no such volume. In an image laid
+    /// out for a later session this lies inside that session.
+    /// </summary>
+    private static long? ReadRootDirectoryLba(Stream image)
+    {
+        if (!image.CanSeek)
+        {
+            return null;
+        }
+
+        long start = image.Position;
+        try
+        {
+            byte[] pvd = new byte[OpticalConstants.DataSectorSize];
+            image.Position = start + 16L * pvd.Length;
+            return image.ReadAtLeast(pvd, pvd.Length, throwOnEndOfStream: false) == pvd.Length
+                && pvd[0] == 1 && pvd.AsSpan(1, 5).SequenceEqual("CD001"u8)
+                ? System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(pvd.AsSpan(158, 4))
+                : null;
+        }
+        finally
+        {
+            image.Position = start;
+        }
+    }
+
     private async Task<DataBurnResult> ExecuteBurnPipelineAsync(
         IDiscRecorderBackend recorder,
         Stream imageStream,
@@ -380,6 +407,12 @@ public class DataBurnService
         int burnStartLba = (!replacesFromStart && !preBurnStatus.IsBlank && preBurnStatus.IsAppendable && preBurnStatus.NextWritableLba > 0)
             ? preBurnStatus.NextWritableLba
             : 0;
+        if (burnStartLba > 0 && ReadRootDirectoryLba(imageStream) is long rootLba && rootLba < burnStartLba)
+        {
+            return DataBurnResult.Failed(
+                $"The disc already holds data, so this image would start at sector {burnStartLba:N0}, but it was made to start at sector 0. "
+                + "Its files would not be found there. Nothing was written to the disc. Use a blank disc, or add the files with 'burn-data --append' or the Data Disc screen.");
+        }
 
         var bookTypeOutcome = _bookTypeService.ApplyPreBurnBookType(
             recorder,

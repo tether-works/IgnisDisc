@@ -49,11 +49,9 @@ internal static class Program
                 throw new FileNotFoundException("The setup wizard is missing from the installer payload.", wizardPath);
             }
 
-            var startInfo = new ProcessStartInfo(wizardPath, JoinArguments(args))
-            {
-                UseShellExecute = false,
-                WorkingDirectory = tempDir
-            };
+            // The wizard keeps this program's working folder: a relative --install-dir must not end up in the temporary
+            // folder, which is deleted afterwards.
+            var startInfo = new ProcessStartInfo(wizardPath, JoinArguments(args)) { UseShellExecute = false };
 
             using (Process wizard = Process.Start(startInfo) ?? throw new InvalidOperationException("Could not start the setup wizard."))
             {

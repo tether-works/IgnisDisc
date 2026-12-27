@@ -46,7 +46,7 @@ internal static class Program
         _ => architecture.ToString()
     };
 
-    /// <summary>The parsed command line. <see cref="Error"/> is set when an option is missing its value.</summary>
+    /// <summary>The parsed command line. <see cref="Error"/> is set when an option is unknown or missing its value.</summary>
     internal sealed record SetupOptions(
         bool Silent,
         bool Uninstall,
@@ -120,6 +120,11 @@ internal static class Program
                 {
                     shortcutRoot = Path.GetFullPath(args[++i]);
                 }
+            }
+            else
+            {
+                // A mistyped option must not start a normal install with the defaults.
+                error = $"Unknown option '{arg}'.";
             }
         }
 

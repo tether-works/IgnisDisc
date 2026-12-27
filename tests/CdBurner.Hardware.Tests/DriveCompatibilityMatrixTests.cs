@@ -1635,6 +1635,65 @@ public class DriveCompatibilityMatrixTests
     }
 
     [Fact]
+    public async Task Imapi2BurnEngine_BurnAudioTracks_WhenDaoFailsAfterWritingBegan_ReportsItAndWritesNothingMore()
+    {
+        var persona = new SimulatedDrivePersona
+        {
+            Name = "DaoUnsupportedDrive",
+            PhysicalMediaType = ImapiMediaPhysicalType.CdR,
+            MediaState = ImapiFormat2DataMediaState.Blank | ImapiFormat2DataMediaState.Appendable,
+            PhysicallyBlank = true,
+            TotalSectorsOnMedia = 359_847,
+            FreeSectorsOnMedia = 359_847,
+            ExpectedMediaType = DiscMediaType.CdR,
+            ExpectedIsBlank = true,
+            ExpectedIsRewritable = false,
+            ExpectedIsAppendable = true,
+            ExpectedIsOverwriteOnly = false,
+            ExpectedRequiresEraseToWrite = false,
+            ExpectedHasDataThatBurningReplaces = false,
+            ExpectedTotalSectors = 359_847,
+            ExpectedFreeSectors = 359_847,
+            ExpectedUsedSectors = 0,
+            ExpectedNextWritableLba = 0,
+            CanBurnDataWithoutFlags = true,
+            CanBurnDataWithOverwriteFlag = true,
+            CanBurnAudioCd = true,
+            CanErase = false
+        };
+
+        var provider = new SimulatedImapiComProvider(persona);
+        // The laser has already written part of the disc when the drive gives up.
+        provider.FormatRawCd.OnWriteMedia = _ => throw new COMException("write error", unchecked((int)0xC0AA0205));
+
+        using var recorder = new ImapiDiscRecorder(provider.ComRecorder, "DAO-FALLBACK", provider);
+        var engine = new Imapi2BurnEngine(provider);
+
+        // Give it a short 50-frame track to also verify RedBookPaddedStream pads it to 300 frames (705,600 bytes)
+        var tracks = new[]
+        {
+            new AudioTrackSource
+            {
+                TrackNumber = 1,
+                Title = "Short Track",
+                TotalPcmBytes = 50 * OpticalConstants.RawSectorSize,
+                PcmStreamFactory = () => new MemoryStream(new byte[50 * OpticalConstants.RawSectorSize])
+            }
+        };
+
+        var result = await engine.BurnAudioTracksAsync(
+            recorder,
+            tracks,
+            new AudioBurnOptions { UseDiscAtOnce = true, EjectWhenDone = true },
+            progress: null,
+            CancellationToken.None);
+
+        Assert.False(result.Success);
+        Assert.False(provider.FormatTao.Prepared); // a second attempt would write tracks onto a half-written disc
+        Assert.Empty(provider.FormatTao.AddedTracks);
+    }
+
+    [Fact]
     public async Task Imapi2BurnEngine_BurnDataStream_SelectsMaximumSpeedFromReverseSortedFirmwareList()
     {
         var persona = new SimulatedDrivePersona

@@ -52,6 +52,12 @@ public class AudioRipOptions
     public string CueSheetFileName { get; set; } = "album.cue";
 
     /// <summary>
+    /// Whether audio files already in the output folder may be replaced. When false (the default), a rip that would
+    /// replace one stops before reading the disc, and an existing CUE sheet or log is kept by numbering the new one.
+    /// </summary>
+    public bool OverwriteExisting { get; set; }
+
+    /// <summary>
     /// Optional subset of 1-based track numbers to rip. If null or empty, all tracks are ripped.
     /// </summary>
     public IReadOnlyList<int>? TrackNumbersToRip { get; set; }
@@ -627,7 +633,9 @@ public class AudioCdRipperService
 
     /// <summary>
     /// Rips audio tracks from an inserted optical disc into individual .wav files wrapped with standard 44-byte headers
-    /// and optionally generates a companion .cue sheet.
+    /// and optionally generates a companion .cue sheet. Files are written to a working folder inside
+    /// <paramref name="outputDirectory"/> and moved into place when the whole rip has succeeded, so a cancelled or
+    /// failed rip leaves the files of an earlier one alone.
     /// </summary>
     public async Task<AudioCdRipResult> RipAudioCdAsync(
         IDiscRecorderBackend recorder,
@@ -640,6 +648,54 @@ public class AudioCdRipperService
         ArgumentNullException.ThrowIfNull(recorder);
         ArgumentNullException.ThrowIfNull(engine);
         ArgumentException.ThrowIfNullOrWhiteSpace(outputDirectory);
+
+        string workDirectory = Path.Combine(outputDirectory, $".~rip-{Guid.NewGuid():N}");
+        bool keepWorkDirectory = false;
+        try
+        {
+            var result = await RipToWorkDirectoryAsync(
+                recorder, engine, outputDirectory, workDirectory, options, progress, cancellationToken).ConfigureAwait(false);
+            if (!result.Success)
+            {
+                return result;
+            }
+
+            try
+            {
+                foreach (string file in Directory.GetFiles(workDirectory))
+                {
+                    CdBurner.Core.Utilities.ProcessAndFileCleanup.MoveFileWithRetry(
+                        file, Path.Combine(outputDirectory, Path.GetFileName(file)), overwrite: true);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                keepWorkDirectory = true;
+                return AudioCdRipResult.Failed(
+                    $"The disc was read, but a file in '{outputDirectory}' could not be replaced: {ex.Message} The files not moved yet are in '{workDirectory}'.",
+                    ex);
+            }
+
+            return WithPaths(result, path => Path.Combine(outputDirectory, Path.GetFileName(path)));
+        }
+        finally
+        {
+            if (!keepWorkDirectory && Directory.Exists(workDirectory))
+            {
+                CdBurner.Core.Utilities.ProcessAndFileCleanup.TryDeleteDirectoryWithRetry(workDirectory);
+            }
+        }
+    }
+
+    private async Task<AudioCdRipResult> RipToWorkDirectoryAsync(
+        IDiscRecorderBackend recorder,
+        IBurnEngineBackend engine,
+        string finalDirectory,
+        string outputDirectory,
+        AudioRipOptions? options,
+        IProgress<BurnProgressSnapshot>? progress,
+        CancellationToken cancellationToken)
+    {
         options ??= new AudioRipOptions();
 
         cancellationToken.ThrowIfCancellationRequested();
@@ -653,6 +709,10 @@ public class AudioCdRipperService
             if (options.ImageFormat is not (AudioRipFormat.Wav or AudioRipFormat.Flac))
             {
                 return AudioCdRipResult.Failed($"Single-file Image + CUE mode supports WAV or FLAC output, not {AudioRipFormats.DisplayName(options.ImageFormat)}.");
+            }
+            if (options.RepairFromRecoverySession)
+            {
+                return AudioCdRipResult.Failed("Repair from a disc's recovery session works on separate track files and cannot be combined with single-file Image + CUE mode.");
             }
         }
 
@@ -690,6 +750,7 @@ public class AudioCdRipperService
             RepairableUnreadableSectors = options.RepairableUnreadableSectors,
             GenerateCueSheet = options.GenerateCueSheet,
             CueSheetFileName = options.CueSheetFileName,
+            OverwriteExisting = options.OverwriteExisting,
             TrackNumbersToRip = options.TrackNumbersToRip,
             MetadataOverride = options.MetadataOverride,
             ReadOffsetSamples = offsetResolution.OffsetSamples,
@@ -706,8 +767,6 @@ public class AudioCdRipperService
             WriteRipLog = options.WriteRipLog,
             RipLogFileName = options.RipLogFileName
         };
-
-        Directory.CreateDirectory(outputDirectory);
 
         IReadOnlyList<DiscTocTrack> discTocTracks = recorder is IDiscTocProvider tocProvider
             ? tocProvider.ReadTableOfContents()
@@ -744,6 +803,31 @@ public class AudioCdRipperService
         {
             return AudioCdRipResult.Failed("None of the specified track numbers were found on the disc.");
         }
+
+        var missingTracks = (options.TrackNumbersToRip ?? []).Except(allTracks.Select(t => t.TrackNumber)).Order().ToList();
+        if (missingTracks.Count > 0)
+        {
+            return AudioCdRipResult.Failed(
+                $"The disc has no audio track {string.Join(", ", missingTracks)}. Its audio tracks are {string.Join(", ", allTracks.Select(t => t.TrackNumber).Order())}.");
+        }
+
+        if (!options.OverwriteExisting)
+        {
+            var plannedNames = options.Mode == AudioRipMode.ImageCue
+                ? [ImageFileName(options, cdText)]
+                : tracksToRip.Select(TrackFileName).ToList();
+            if (options.Mode != AudioRipMode.ImageCue && tracksToRip.Any(t => t is { TrackNumber: 1, StartLba: > 0 }))
+            {
+                plannedNames.Add(HiddenTrackFileName(cdText, tracksToRip.First(t => t.TrackNumber == 1)));
+            }
+            string? existing = plannedNames.Select(n => Path.Combine(finalDirectory, n)).FirstOrDefault(File.Exists);
+            if (existing != null)
+            {
+                return AudioCdRipResult.Failed($"'{existing}' already exists. Use --overwrite (or choose another folder) to replace it.");
+            }
+        }
+
+        Directory.CreateDirectory(outputDirectory);
 
         var sw = Stopwatch.StartNew();
         var rippedFilePaths = new List<string>(tracksToRip.Count + 1);
@@ -817,6 +901,7 @@ public class AudioCdRipperService
             return await RipImageCueAsync(
                 recorder,
                 engine,
+                finalDirectory,
                 outputDirectory,
                 options,
                 offsetResolution,
@@ -849,12 +934,7 @@ public class AudioCdRipperService
             tracksToRip.Any(t => t.TrackNumber == 1))
         {
             int htoaSectors = audioOrder[0].StartLba;
-            string artistForHtoa = !string.IsNullOrWhiteSpace(cdText?.AlbumPerformer)
-                ? cdText.AlbumPerformer
-                : audioOrder[0].Performer;
-            string safeHtoaPerformer = SanitizeFileName(artistForHtoa);
-            if (string.IsNullOrEmpty(safeHtoaPerformer)) safeHtoaPerformer = "Unknown Artist";
-            string htoaWavPath = Path.Combine(outputDirectory, $"00 - {safeHtoaPerformer} - Hidden Track One Audio.wav");
+            string htoaWavPath = Path.Combine(outputDirectory, HiddenTrackFileName(cdText, audioOrder[0]));
 
             bool hasNonSilentAudio = false;
             RangeExtractOutcome htoaExtract;
@@ -914,13 +994,7 @@ public class AudioCdRipperService
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            string safePerformer = SanitizeFileName(track.Performer);
-            if (string.IsNullOrEmpty(safePerformer)) safePerformer = "Unknown Artist";
-
-            string safeTitle = SanitizeFileName(track.Title);
-            if (string.IsNullOrEmpty(safeTitle)) safeTitle = $"Track {track.TrackNumber:D2}";
-
-            string fileName = $"{track.TrackNumber:D2} - {safePerformer} - {safeTitle}.wav";
+            string fileName = TrackFileName(track);
             string targetWavPath = Path.Combine(outputDirectory, fileName);
 
             int audioIndex = audioOrder.IndexOf(track);
@@ -1113,7 +1187,7 @@ public class AudioCdRipperService
         {
             string cueBaseName = SanitizeFileName(Path.GetFileNameWithoutExtension(options.CueSheetFileName ?? "album"));
             if (string.IsNullOrEmpty(cueBaseName)) cueBaseName = "album";
-            string safeCueName = cueBaseName + ".cue";
+            string safeCueName = FreeFileName(finalDirectory, cueBaseName + ".cue", options.OverwriteExisting);
             cueSheetPath = Path.Combine(outputDirectory, safeCueName);
             var cueFiles = new List<CueFileEntry>(tracksToRip.Count);
 
@@ -1209,13 +1283,13 @@ public class AudioCdRipperService
 
         if (options.WriteRipLog)
         {
-            string logFileName = ResolveLogFileName(options.RipLogFileName, cdText?.AlbumTitle);
+            string logFileName = FreeFileName(finalDirectory, ResolveLogFileName(options.RipLogFileName, cdText?.AlbumTitle), options.OverwriteExisting);
             ripLogPath = Path.Combine(outputDirectory, logFileName);
             await RipLogFormatter.WriteToFileAsync(
                 ripLogPath,
                 new RipLogContext(ripResult, OutputFormatLabel: "WAV"),
                 cancellationToken).ConfigureAwait(false);
-            ripResult = WithRipLogPath(ripResult, ripLogPath);
+            ripResult = WithPaths(ripResult, path => path, ripLogPath);
         }
 
         return ripResult;
@@ -1241,6 +1315,7 @@ public class AudioCdRipperService
     private async Task<AudioCdRipResult> RipImageCueAsync(
         IDiscRecorderBackend recorder,
         IBurnEngineBackend engine,
+        string finalDirectory,
         string outputDirectory,
         AudioRipOptions options,
         ReadOffsetResolution offsetResolution,
@@ -1260,16 +1335,9 @@ public class AudioCdRipperService
         IProgress<BurnProgressSnapshot>? progress,
         CancellationToken cancellationToken)
     {
-        string stem = !string.IsNullOrWhiteSpace(options.ImageFileName)
-            ? SanitizeFileName(Path.GetFileNameWithoutExtension(options.ImageFileName))
-            : (!string.IsNullOrWhiteSpace(cdText?.AlbumTitle) ? SanitizeFileName(cdText.AlbumTitle) : "album");
-        if (string.IsNullOrEmpty(stem))
-        {
-            stem = "album";
-        }
-
-        string finalExt = options.ImageFormat == AudioRipFormat.Flac ? ".flac" : ".wav";
-        string finalImagePath = Path.Combine(outputDirectory, stem + finalExt);
+        string imageFileName = ImageFileName(options, cdText);
+        string stem = Path.GetFileNameWithoutExtension(imageFileName);
+        string finalImagePath = Path.Combine(outputDirectory, imageFileName);
         string wavImagePath = options.ImageFormat == AudioRipFormat.Flac
             ? Path.Combine(outputDirectory, $".~{stem}-{Guid.NewGuid():N}.wav")
             : finalImagePath;
@@ -1286,7 +1354,7 @@ public class AudioCdRipperService
             {
                 cueBaseName = stem;
             }
-            cueSheetPath = Path.Combine(outputDirectory, cueBaseName + ".cue");
+            cueSheetPath = Path.Combine(outputDirectory, FreeFileName(finalDirectory, cueBaseName + ".cue", options.OverwriteExisting));
         }
 
         string? htoaTempWav = null;
@@ -1627,13 +1695,13 @@ public class AudioCdRipperService
 
                 if (options.WriteRipLog)
                 {
-                    string logFileName = ResolveLogFileName(options.RipLogFileName, cdText?.AlbumTitle, stem);
+                    string logFileName = FreeFileName(finalDirectory, ResolveLogFileName(options.RipLogFileName, cdText?.AlbumTitle, stem), options.OverwriteExisting);
                     writtenRipLogPath = Path.Combine(outputDirectory, logFileName);
                     await RipLogFormatter.WriteToFileAsync(
                         writtenRipLogPath,
                         new RipLogContext(ripResult, OutputFormatLabel: AudioRipFormats.DisplayName(options.ImageFormat)),
                         cancellationToken).ConfigureAwait(false);
-                    ripResult = WithRipLogPath(ripResult, writtenRipLogPath);
+                    ripResult = WithPaths(ripResult, path => path, writtenRipLogPath);
                 }
 
                 return ripResult;
@@ -1724,26 +1792,63 @@ public class AudioCdRipperService
         }
     }
 
-    private static AudioCdRipResult WithRipLogPath(AudioCdRipResult rip, string ripLogPath) =>
+    private static string TrackFileName(AudioDiscoveredTrack track)
+    {
+        string performer = SanitizeFileName(track.Performer);
+        string title = SanitizeFileName(track.Title);
+        return $"{track.TrackNumber:D2} - {(string.IsNullOrEmpty(performer) ? "Unknown Artist" : performer)} - " +
+            $"{(string.IsNullOrEmpty(title) ? $"Track {track.TrackNumber:D2}" : title)}.wav";
+    }
+
+    private static string HiddenTrackFileName(CdTextAlbumMetadata? cdText, AudioDiscoveredTrack firstTrack)
+    {
+        string performer = SanitizeFileName(!string.IsNullOrWhiteSpace(cdText?.AlbumPerformer) ? cdText.AlbumPerformer : firstTrack.Performer);
+        return $"00 - {(string.IsNullOrEmpty(performer) ? "Unknown Artist" : performer)} - Hidden Track One Audio.wav";
+    }
+
+    private static string ImageFileName(AudioRipOptions options, CdTextAlbumMetadata? cdText)
+    {
+        string stem = !string.IsNullOrWhiteSpace(options.ImageFileName)
+            ? SanitizeFileName(Path.GetFileNameWithoutExtension(options.ImageFileName))
+            : (!string.IsNullOrWhiteSpace(cdText?.AlbumTitle) ? SanitizeFileName(cdText.AlbumTitle) : "album");
+        return (string.IsNullOrEmpty(stem) ? "album" : stem) + (options.ImageFormat == AudioRipFormat.Flac ? ".flac" : ".wav");
+    }
+
+    /// <summary><paramref name="fileName"/>, or with " (2)", " (3)"... added when the folder already has that file and it may not be replaced.</summary>
+    public static string FreeFileName(string directory, string fileName, bool overwrite)
+    {
+        string name = fileName;
+        for (int n = 2; !overwrite && File.Exists(Path.Combine(directory, name)); n++)
+        {
+            name = $"{Path.GetFileNameWithoutExtension(fileName)} ({n}){Path.GetExtension(fileName)}";
+        }
+        return name;
+    }
+
+    [return: System.Diagnostics.CodeAnalysis.NotNullIfNotNull(nameof(path))]
+    private static string? MapPath(string? path, Func<string, string> map) => path == null ? null : map(path);
+
+    /// <summary>The same rip with its file paths changed, and its log path set when one is given.</summary>
+    private static AudioCdRipResult WithPaths(AudioCdRipResult rip, Func<string, string> map, string? ripLogPath = null) =>
         AudioCdRipResult.Succeeded(
-            rip.RippedFilePaths,
+            rip.RippedFilePaths.Select(map).ToList(),
             rip.TotalSectorsRead,
             rip.TotalTime,
-            rip.CueSheetPath,
+            MapPath(rip.CueSheetPath, map),
             rip.CdText,
-            rip.TrackInfos,
+            rip.TrackInfos.Select(t => t with { FilePath = map(t.FilePath) }).ToList(),
             rip.BadSectorLbas,
             rip.SecureModeUsed,
             rip.ReplayGainAlbumGain,
             rip.ReplayGainAlbumPeak,
             rip.RecoveryRepair,
-            rip.HiddenTrackOneAudioPath,
+            MapPath(rip.HiddenTrackOneAudioPath, map),
             rip.CtdbDiscCrc,
             rip.ReadOffset,
             rip.Mode,
-            rip.ImageFilePath,
+            MapPath(rip.ImageFilePath, map),
             rip.HiddenTrackOneAudioFrames,
-            ripLogPath,
+            MapPath(ripLogPath ?? rip.RipLogPath, map),
             rip.DiscTocTracks,
             rip.MediaCatalogNumber,
             rip.GapDetectionPerformed,

@@ -262,6 +262,7 @@ public sealed class DiscImageBrowserService
         {
             var dirLookup = browse.Entries
                 .Where(e => e.IsDirectory)
+                .DistinctBy(e => e.RelativePath, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(e => e.RelativePath, StringComparer.OrdinalIgnoreCase);
             var fileLookup = browse.Entries
                 .Where(e => !e.IsDirectory)
@@ -650,15 +651,41 @@ public sealed class DiscImageBrowserService
         Action<long> onBytesCopied,
         CancellationToken cancellationToken)
     {
-        FileMode mode = overwriteExisting ? FileMode.Create : FileMode.CreateNew;
-        await using var output = new FileStream(
-            destinationPath,
-            mode,
-            FileAccess.Write,
-            FileShare.None,
-            StreamCopyBufferSize,
-            useAsync: true);
+        if (!overwriteExisting && File.Exists(destinationPath))
+        {
+            throw new IOException($"The file '{destinationPath}' already exists.");
+        }
 
+        // The real name appears only when the file is complete; a file that was already there stays until then.
+        string temp = Path.Combine(Path.GetDirectoryName(destinationPath)!, $".{Guid.NewGuid().ToString("N")[..8]}.tmp");
+        try
+        {
+            long copied;
+            await using (var output = new FileStream(
+                temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, StreamCopyBufferSize, useAsync: true))
+            {
+                copied = await CopyEntryAsync(session, entry, sourceEntry, output, copyBuffer, onBytesCopied, cancellationToken).ConfigureAwait(false);
+            }
+
+            File.Move(temp, destinationPath, overwriteExisting);
+            return copied;
+        }
+        catch
+        {
+            Utilities.ProcessAndFileCleanup.TryDeleteFileWithRetry(temp);
+            throw;
+        }
+    }
+
+    private static async Task<long> CopyEntryAsync(
+        OpenedImageSession session,
+        DiscImageEntryInfo entry,
+        IsoFileEntry sourceEntry,
+        Stream output,
+        byte[] copyBuffer,
+        Action<long> onBytesCopied,
+        CancellationToken cancellationToken)
+    {
         if (entry.SizeBytes == 0)
         {
             return 0;
@@ -1010,6 +1037,7 @@ public sealed class DiscImageBrowserService
         public DiscImageBrowseResult BuildBrowseResult()
         {
             var flatEntries = new List<DiscImageEntryInfo>();
+            var warnings = new List<string>(Warnings);
             SourceFilesByRelativePath.Clear();
 
             var rootInfo = new DiscImageEntryInfo(
@@ -1050,7 +1078,17 @@ public sealed class DiscImageBrowserService
 
                 foreach (var file in orderedFiles)
                 {
-                    string rel = string.IsNullOrEmpty(parentRelativePath) ? file.Name : $"{parentRelativePath}/{file.Name}";
+                    string prefix = string.IsNullOrEmpty(parentRelativePath) ? string.Empty : parentRelativePath + "/";
+                    string rel = prefix + file.Name;
+                    // Windows cannot hold two names that differ only in letter case, so the second one gets a number.
+                    for (int n = 2; SourceFilesByRelativePath.ContainsKey(rel); n++)
+                    {
+                        rel = $"{prefix}{Path.GetFileNameWithoutExtension(file.Name)} ({n}){Path.GetExtension(file.Name)}";
+                    }
+                    if (rel != prefix + file.Name)
+                    {
+                        warnings.Add($"'{prefix}{file.Name}' has the same name as another file apart from letter case; it is listed and extracted as '{rel}'.");
+                    }
                     var fileInfo = CreateEntryInfo(file, rel, isDirectory: false, ActiveFileSystem);
                     parentNode.Children.Add(new DiscImageTreeNode { Entry = fileInfo });
                     flatEntries.Add(fileInfo);
@@ -1075,7 +1113,7 @@ public sealed class DiscImageBrowserService
                 FileCount: fileCount,
                 Root: rootNode,
                 Entries: flatEntries,
-                Warnings: Warnings);
+                Warnings: warnings);
         }
 
         private static DiscImageEntryInfo CreateEntryInfo(IsoEntry source, string relativePath, bool isDirectory, string fsSource)

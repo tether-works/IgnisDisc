@@ -682,11 +682,11 @@ internal sealed class ShortPathAlias : IDisposable
             RedirectStandardOutput = true,
             RedirectStandardError = true
         };
-        psi.ArgumentList.Add("/c");
-        psi.ArgumentList.Add("mklink");
-        psi.ArgumentList.Add("/J");
-        psi.ArgumentList.Add(link);
-        psi.ArgumentList.Add(target);
+        // The paths travel in variables: on the command line cmd would act on characters such as & and %. It replaces the
+        // variables inside the quotes once and does not look at the result again, and a path cannot contain a quote.
+        psi.Environment["IGNISDISC_LINK"] = link;
+        psi.Environment["IGNISDISC_TARGET"] = target;
+        psi.Arguments = "/d /v:off /s /c \"mklink /J \"%IGNISDISC_LINK%\" \"%IGNISDISC_TARGET%\"\"";
         return psi;
     }
 

@@ -198,6 +198,10 @@ public static partial class CliCommandRunner
         string image = Path.GetFullPath(cmd.GetRequiredOption("image", "--image <file.iso|file.cue>"));
         string driveId = ResolveTargetDriveId(cmd);
         string ext = Path.GetExtension(image).ToLowerInvariant();
+        if (cmd.HasFlag("plan-only") && ext == ".iso")
+        {
+            throw new CommandLineException("--plan-only only previews a .cue burn; it does not apply to an .iso image. Nothing was written.");
+        }
         if (ext == ".bin")
         {
             throw new CommandLineException(

@@ -70,7 +70,7 @@ jobs:
           $notesFile = "docs/release-notes/$tag.md"
           & gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
-            & gh release upload $tag artifacts/installer/IgnisDisc-Setup.exe artifacts/installer/IgnisDisc-Portable-win-x64.zip --clobber
+            throw "Release $tag already exists. Published files are never replaced; publish a new version instead."
           } elseif (Test-Path $notesFile) {
             & gh release create $tag artifacts/installer/IgnisDisc-Setup.exe artifacts/installer/IgnisDisc-Portable-win-x64.zip --title "IgnisDisc $tag" --notes-file $notesFile
           } else {
@@ -135,7 +135,7 @@ jobs:
           $assets = Get-ChildItem -Path signed -Recurse -File | ForEach-Object { $_.FullName }
           & gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
-            & gh release upload $tag @assets --clobber
+            throw "Release $tag already exists. Published files are never replaced; publish a new version instead."
           } elseif (Test-Path $notesFile) {
             & gh release create $tag @assets --title "IgnisDisc $tag" --notes-file $notesFile
           } else {

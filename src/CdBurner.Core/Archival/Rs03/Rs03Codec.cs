@@ -125,13 +125,27 @@ public static class Rs03Codec
                 Directory.CreateDirectory(eccDir);
             }
 
-            await using var imageFs = new FileStream(imagePath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, useAsync: true);
-            await using var eccFs = new FileStream(eccFilePath!, FileMode.Create, FileAccess.ReadWrite, FileShare.None, 65536, useAsync: true);
-            await eccFs.WriteAsync(headerBytes, cancellationToken).ConfigureAwait(false);
-            eccFs.SetLength(layout.EccFileTotalSectors * Rs03Constants.SectorSize);
+            // The final name appears only when every parity sector is written: an unfinished .ecc looks like a good one.
+            string tempEcc = $"{eccFilePath}.{Guid.NewGuid().ToString("N")[..8]}.tmp";
+            try
+            {
+                await using (var imageFs = new FileStream(imagePath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, useAsync: true))
+                await using (var eccFs = new FileStream(tempEcc, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 65536, useAsync: true))
+                {
+                    await eccFs.WriteAsync(headerBytes, cancellationToken).ConfigureAwait(false);
+                    eccFs.SetLength(layout.EccFileTotalSectors * Rs03Constants.SectorSize);
 
-            await EncodeAllColumnsAsync(imageFs, eccFs, layout, header, progress, cancellationToken).ConfigureAwait(false);
-            await eccFs.FlushAsync(cancellationToken).ConfigureAwait(false);
+                    await EncodeAllColumnsAsync(imageFs, eccFs, layout, header, progress, cancellationToken).ConfigureAwait(false);
+                    await eccFs.FlushAsync(cancellationToken).ConfigureAwait(false);
+                }
+
+                File.Move(tempEcc, eccFilePath!, overwrite: options.Overwrite);
+            }
+            catch
+            {
+                Utilities.ProcessAndFileCleanup.TryDeleteFileWithRetry(tempEcc);
+                throw;
+            }
 
             return new Rs03CreateResult(
                 Success: true,
@@ -145,6 +159,40 @@ public static class Rs03Codec
                 Summary: $"Created RS03 .ecc file ({layout.ParityRootCount} parity roots, {layout.RedundancyPercent:F1}% redundancy, {layout.EccFileTotalSectors:N0} sectors).");
         }
         else
+        {
+            try
+            {
+                await AppendParityAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                // Give the image back as it was: with a header but unfinished parity it would pass for a protected one.
+                try
+                {
+                    using var restore = new FileStream(imagePath, FileMode.Open, FileAccess.Write, FileShare.None);
+                    restore.SetLength(fileLength);
+                }
+                catch (Exception restoreError) when (restoreError is IOException or UnauthorizedAccessException)
+                {
+                    throw new IOException(
+                        $"Adding parity stopped ({ex.Message}), and '{imagePath}' could not be cut back to its original {fileLength:N0} bytes. The data in it is unchanged, but its parity is incomplete.", ex);
+                }
+                throw;
+            }
+
+            return new Rs03CreateResult(
+                Success: true,
+                Mode: Rs03Mode.AugmentedImage,
+                ImagePath: imagePath,
+                EccFilePath: null,
+                Layout: layout,
+                MediumFingerprint: mediumFp,
+                DataMd5: dataMd5,
+                Warning: guardWarning,
+                Summary: $"Augmented image with RS03 parity ({layout.DataSectors:N0} data -> {layout.TotalVirtualSectors:N0} total sectors, {layout.ParityRootCount} parity roots, {layout.RedundancyPercent:F1}% redundancy).");
+        }
+
+        async Task AppendParityAsync()
         {
             await using var imageFs = new FileStream(imagePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None, 65536, useAsync: true);
 
@@ -171,18 +219,20 @@ public static class Rs03Codec
             imageFs.SetLength(layout.TotalVirtualSectors * Rs03Constants.SectorSize);
             await EncodeAllColumnsAsync(imageFs, imageFs, layout, header, progress, cancellationToken).ConfigureAwait(false);
             await imageFs.FlushAsync(cancellationToken).ConfigureAwait(false);
-
-            return new Rs03CreateResult(
-                Success: true,
-                Mode: Rs03Mode.AugmentedImage,
-                ImagePath: imagePath,
-                EccFilePath: null,
-                Layout: layout,
-                MediumFingerprint: mediumFp,
-                DataMd5: dataMd5,
-                Warning: guardWarning,
-                Summary: $"Augmented image with RS03 parity ({layout.DataSectors:N0} data -> {layout.TotalVirtualSectors:N0} total sectors, {layout.ParityRootCount} parity roots, {layout.RedundancyPercent:F1}% redundancy).");
         }
+    }
+
+    /// <summary>
+    /// Quick check that an existing .ecc file was made for this image: it has an RS03 header, and the image has the size
+    /// and the medium fingerprint (sector 16) recorded there. The parity itself is not checked.
+    /// </summary>
+    public static bool EccFileBelongsToImage(string imagePath, string eccFilePath)
+    {
+        using var ecc = new FileStream(eccFilePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using var image = new FileStream(imagePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        return TryReadEccHeaderAtSector(ecc, 0, out _) is { IsEccFile: true } header &&
+               header.DataSectors == (image.Length + Rs03Constants.SectorSize - 1) / Rs03Constants.SectorSize &&
+               CheckFingerprint(image, header) is Rs03FingerprintStatus.Match or Rs03FingerprintStatus.NotChecked;
     }
 
     /// <summary>

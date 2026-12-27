@@ -272,4 +272,45 @@ public sealed class CliValidationAndFlagsTests : IDisposable
         string headerText = doc.RootElement.GetProperty("plan").GetProperty("rimHeader").GetProperty("text").GetString()!;
         Assert.StartsWith("DISC_ART  ", headerText, StringComparison.Ordinal);
     }
+
+    [Theory]
+    [InlineData("duplicate --drives VDRV-01 --tracks a.wav --plan-only", "plan-only")]
+    [InlineData("duplicate --drives VDRV-01 --tracks a.wav --recovery-session", "recovery-session")]
+    [InlineData("duplicate --drives VDRV-01 --tracks a.wav --data-folder C:\\x", "data-folder")]
+    [InlineData("duplicate --drives VDRV-01 --tracks a.wav --fill-picture auto", "fill-picture")]
+    [InlineData("burn-dvd --drive VDRV-01 --video-ts C:\\x --layer-break 1600", "layer-break")]
+    [InlineData("disc-art burn --drive VDRV-01 --image C:\\x\\picture.iso --plan-only", "plan-only")]
+    [InlineData("rosetta burn --drive VDRV-01 --image C:\\x\\ladder.iso --plan-only", "plan-only")]
+    [InlineData("rip-audio --drive VDRV-01 --output C:\\x --mode image-cue --repair", "repair")]
+    [InlineData("rip-audio --drive VDRV-01 --output C:\\x --mode image-cue --format flac --keep-wav", "keep-wav")]
+    public async Task AnOptionTheCommandCannotHonour_IsRefusedAndNothingIsWritten(string commandLine, string option)
+    {
+        _recorder.InsertMedia(VirtualDiscMedium.CreateBlankCdR700());
+
+        var (exitCode, _, stderr) = await RunAsync(commandLine.Split(' '));
+
+        Assert.NotEqual(0, exitCode);
+        Assert.Contains("--" + option, stderr);
+        Assert.True(_recorder.CurrentMedium!.IsBlank);
+    }
+
+    [Fact]
+    public async Task BurnIso_OrdinaryImageOntoAnOpenDisc_IsRefusedAndTheDiscIsLeftAlone()
+    {
+        string folder = Path.Combine(_tempDir, "files");
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Combine(folder, "a.txt"), "first session");
+        string iso = Path.Combine(_tempDir, "ordinary.iso");
+        Assert.Equal(0, (await RunAsync("build-iso", "--input", folder, "--output", iso)).ExitCode);
+        _recorder.InsertMedia(VirtualDiscMedium.CreateBlankCdR700());
+        var first = await RunAsync("burn-iso", "--drive", "VDRV-01", "--iso", iso, "--no-close");
+        Assert.True(first.ExitCode == 0, first.Stderr);
+        int used = _recorder.QueryMediaStatus().UsedSectors;
+
+        var (exitCode, stdout, stderr) = await RunAsync("burn-iso", "--drive", "VDRV-01", "--iso", iso);
+
+        Assert.NotEqual(0, exitCode);
+        Assert.Contains("made to start at sector 0", stdout + stderr);
+        Assert.Equal(used, _recorder.QueryMediaStatus().UsedSectors);
+    }
 }

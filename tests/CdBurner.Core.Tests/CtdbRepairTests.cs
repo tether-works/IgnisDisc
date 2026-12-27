@@ -475,6 +475,43 @@ public sealed class CtdbRepairTests : IDisposable
         Assert.Equal(0, handler.Requests);
     }
 
+    [Theory]
+    [InlineData(-1413)]
+    [InlineData(103)]
+    public async Task Good_rip_at_another_offset_is_not_called_inaccurate(int entryStartsLaterBy)
+    {
+        var disc = BuildDisc(seed: 12);
+        var (entry, file) = BuildEntry(Shift(disc.Clean, disc.Source, entryStartsLaterBy), npar: 8);
+        var rip = WriteRip(disc.Clean, disc.TrackSectors);
+        using var http = new HttpClient(new ParityHandler(file));
+
+        var result = await CtdbRepairService.RepairAsync(http, rip, new[] { entry }, Toc, null);
+
+        Assert.Equal(CtdbRepairStatus.NotNeeded, result.Status);
+        Assert.Equal(-entryStartsLaterBy, result.MatchedAtOffsetSamples);
+        string log = RipLogFormatter.Format(new RipLogContext(rip, CtdbStatus: "checked",
+            CtdbDiscMatch: (false, 0, 51),
+            CtdbTrackVerdicts: rip.TrackInfos.ToDictionary(t => t.TrackNumber, _ => (CtdbTrackVerdict?)new CtdbTrackVerdict(false, 0, 51)),
+            CtdbRepair: result));
+        string expected = $"Matches at a read offset {-entryStartsLaterBy:+#;-#} samples away";
+        Assert.Equal(rip.TrackInfos.Count + 1, log.Split(expected).Length - 1);
+        Assert.DoesNotContain("NOT accurate", log, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(CtdbRepairStatus.TooMuchDamage, 42L, 103)]
+    [InlineData(CtdbRepairStatus.AccurateRipMismatch, 42L, 103)]
+    [InlineData(CtdbRepairStatus.CorrectedNotConfirmed, 42L, 103)]
+    [InlineData(CtdbRepairStatus.Repaired, 42L, 0)]
+    [InlineData(CtdbRepairStatus.NotNeeded, null, 0)]
+    public void Mismatch_is_reported_unless_the_audio_was_matched_at_another_offset(CtdbRepairStatus status, long? entryId, int offset)
+    {
+        var repair = new CtdbRepairResult(status, "message", entryId, 5, offset);
+
+        Assert.Equal("NOT accurate (0/51 submissions match)", CtdbRepairResult.DescribeMismatch(repair, 51));
+        Assert.Equal("NOT accurate (0/51 submissions match)", CtdbRepairResult.DescribeMismatch(null, 51));
+    }
+
     // ---- Helpers ------------------------------------------------------------------------------------------
 
     private sealed record Disc(byte[] Clean, byte[] Source, int SourceStartBytes, int[] TrackSectors);

@@ -972,6 +972,10 @@ public static partial class CliCommandRunner
             {
                 root = await MultiSessionManager.ImportFromRecorderAsync(recorder, nativeEngine ?? burnEngine).ConfigureAwait(false);
             }
+            catch (NotSupportedException ex)
+            {
+                throw new CommandLineException(ex.Message);
+            }
             catch (Exception ex) when (ex is not OperationCanceledException && !explicitAppend)
             {
                 stderr.WriteLine($"Warning: Could not import previous session ({ex.Message}); writing new session without merging.");
@@ -2299,6 +2303,14 @@ public static partial class CliCommandRunner
             {
                 throw new CommandLineException("--tracks cannot be used with --mode image-cue because single-file Image + CUE mode rips the full Audio CD.");
             }
+            if (cmd.HasFlag("repair") || cmd.HasFlag("repair-from-recovery"))
+            {
+                throw new CommandLineException("--repair works on separate track files, so it cannot be used with --mode image-cue.");
+            }
+            if (cmd.HasFlag("keep-wav") && exportTargets[0].Format == AudioRipFormat.Flac)
+            {
+                throw new CommandLineException("--keep-wav cannot be used with a FLAC image (--mode image-cue --format flac). Use --format wav to get a WAV image.");
+            }
         }
         string? releaseOpt = cmd.GetOption("release");
         if (releaseOpt != null && string.IsNullOrWhiteSpace(releaseOpt))
@@ -2487,6 +2499,7 @@ public static partial class CliCommandRunner
         {
             var options = new AudioRipOptions
             {
+                OverwriteExisting = cmd.HasFlag("overwrite"),
                 ContinueOnUnreadableSector = cmd.HasFlag("continue-on-error"),
                 RepairableUnreadableSectors = repairFromCtdb && requestedTracks == null && !applyDeEmphasis
                     ? ctdbCheck!.RepairableUnreadableSectors
@@ -2782,7 +2795,7 @@ public static partial class CliCommandRunner
         var ripLogPaths = new List<string>(logDirectories.Count);
         foreach (string logDir in logDirectories)
         {
-            string logPath = Path.Combine(logDir, logFileName);
+            string logPath = Path.Combine(logDir, AudioCdRipperService.FreeFileName(logDir, logFileName, cmd.HasFlag("overwrite")));
             await RipLogFormatter.WriteToFileAsync(logPath, logContext).ConfigureAwait(false);
             ripLogPaths.Add(logPath);
         }
@@ -2912,6 +2925,7 @@ public static partial class CliCommandRunner
                     discAccurate = ctdbDiscMatch?.Matched,
                     discConfidence = ctdbDiscMatch?.Confidence,
                     totalSubmissions = ctdbDiscMatch?.TotalSubmissions,
+                    matchedAtOffsetSamples = ctdbRepair?.MatchedAtOffsetSamples,
                     tracks = ctdbTracks.Select(t => new
                     {
                         trackNumber = t.Info.TrackNumber,
@@ -2994,7 +3008,7 @@ public static partial class CliCommandRunner
         if (ctdbStatus != null)
         {
             string discLine = ctdbDiscMatch is { } dm && result.CtdbDiscCrc is uint discCrc
-                ? $"{ctdbStatus} (disc {(dm.Matched ? $"accurate, confidence {dm.Confidence}/{dm.TotalSubmissions}" : $"NOT accurate, 0/{dm.TotalSubmissions} submissions match")}, crc {discCrc:x8})"
+                ? $"{ctdbStatus} (disc {(dm.Matched ? $"accurate, confidence {dm.Confidence}/{dm.TotalSubmissions}" : CtdbRepairResult.DescribeMismatch(ctdbRepair, dm.TotalSubmissions))}, crc {discCrc:x8})"
                 : ctdbStatus;
             stdout.WriteLine($"  CTDB:             {discLine}");
             foreach (var (info, verdict) in ctdbTracks)
@@ -3003,7 +3017,7 @@ public static partial class CliCommandRunner
                     ? "not in database"
                     : verdict.IsAccurate
                         ? $"accurate (confidence {verdict.Confidence}/{verdict.TotalSubmissions})"
-                        : $"NOT accurate (0/{verdict.TotalSubmissions} submissions match)";
+                        : CtdbRepairResult.DescribeMismatch(ctdbRepair, verdict.TotalSubmissions);
                 stdout.WriteLine($"    Track {info.TrackNumber:D2}: {line}  [ctdb {info.CtdbTrackCrc:x8}]");
             }
         }
@@ -4496,9 +4510,9 @@ public static partial class CliCommandRunner
         stdout.WriteLine("  build-iso --input <folder> --output <file.iso> [--label <vol>] [--udf] [--udf-rev <1.02|1.50|2.00|2.01|2.50|2.60>] [--joliet] [--boot-bios <img>] [--boot-uefi <img>] [--fixed-time <unix|iso8601>] [--sha256sums] [--blake3sums] [--json]");
         stdout.WriteLine("      Compiles a folder into an ISO 9660 / Joliet / UDF filesystem image.");
         stdout.WriteLine("  burn-iso (--drive <id> | --drives <id1,id2,...>) --iso <file.iso|.nrg|.cdi|.mdf|.mds|.ccd|.img> [--speed <X|max>] [--no-verify | --strict-verify] [--no-close] [--no-burnfree] [--overwrite] [--book-type dvd-rom|...] [--post-action none|eject|sound|eject-sound|shutdown] [--telemetry-out <path>] [--windows-writer | --native [--test-write | --test-first] [--streaming] [--layer-break <sectors>] [--log-dir <folder>]] [--json]");
-        stdout.WriteLine("      Burns an ISO image directly to one or more optical drives simultaneously (--drives D:,E:). --streaming uses WRITE(12) Streaming (0x80) on BD-RE/DVD-RAM. --layer-break: sectors on the first layer of a DVD+R DL (multiple of 16). --telemetry-out writes burn telemetry as .svg or .json (or both if no extension). A DVD-RW is written with direct drive commands unless --windows-writer.");
+        stdout.WriteLine("      Burns an ISO image directly to one or more optical drives simultaneously (--drives D:,E:). --streaming uses WRITE(12) Streaming (0x80) on BD-RE/DVD-RAM. --layer-break: sectors on the first layer of a DVD+R DL (multiple of 16). --telemetry-out writes burn telemetry as .svg or .json (or both if no extension). CD-R, CD-RW, DVD-R, DVD+R, DVD-RW and DVD+RW discs are written with direct drive commands unless --windows-writer.");
         stdout.WriteLine("  burn-data --drive <id> --input <folder> [--label <vol>] [--speed <X|max>] [--udf] [--udf-rev <1.02|1.50|2.00|2.01|2.50|2.60>] [--joliet] [--boot-bios <img>] [--boot-uefi <img>] [--no-verify | --strict-verify] [--no-close] [--append] [--no-burnfree] [--overwrite] [--book-type dvd-rom|...] [--post-action none|eject|sound|eject-sound|shutdown] [--fixed-time <unix|iso8601>] [--sha256sums] [--blake3sums] [--fill-picture <file.png> [--disc-preset <id>]] [--telemetry-out <path>] [--windows-writer | --native [--test-write | --test-first] [--streaming] [--layer-break <sectors>] [--log-dir <folder>]] [--json]");
-        stdout.WriteLine("      Compiles a folder and burns it to optical media (--append merges and adds a session on an appendable disc). A DVD-RW is written with direct drive commands unless --windows-writer.");
+        stdout.WriteLine("      Compiles a folder and burns it to optical media (--append merges and adds a session on an appendable disc). CD-R, CD-RW, DVD-R, DVD+R, DVD-RW and DVD+RW discs are written with direct drive commands unless --windows-writer.");
         stdout.WriteLine("  burn-audio (--drive <id> | --plan-only) (--tracks <files|.cue|.m3u|.pls> | --tracks-file <file.json>) [--title <album>] [--artist <name>] [--songwriter <name>] [--upc <13digits>] [--speed <X|max>] [--dao] [--pregap <frames>] [--normalize] [--rms-level] [--loudness track|album|off] [--crossfade <sec>] [--no-cd-text] [--no-burnfree] [--post-action none|eject|sound|eject-sound|shutdown] [--allow-damaged] [--telemetry-out <path>] [--native [--test-write | --test-first] [--recovery-session | --data-folder <dir> [--data-label <label>] [--blue-book] | --fill-picture <picture>|auto [--lookup]] [--write-offset <samples|auto>] [--allow-overburn [--max-overburn-minutes <n>]] [--log-dir <folder>]] [--json]");
         stdout.WriteLine("      Burns Red Book Audio CD from WAV, FLAC, MP3, AAC/M4A, WMA, .cue, .m3u/.pls, or a JSON --tracks-file (--recovery-session adds session-2 PAR2 recovery; --data-folder burns an Enhanced CD data session; --blue-book writes it as CD-ROM XA Mode 2 with CDPLUS/INFO.CDP and PICTURES/; --plan-only previews without burning).");
         stdout.WriteLine("  burn-dvd --drive <id> --video-ts <folder|movie> [--label <vol>] [--menu-title <title>] [--menu on|off | --no-menu] [--menu-autoplay <never|sec>] [--after-title next|menu] [--standard ntsc|pal] [--aspect 16:9|4:3] [--chapters <none|sec>] [--subtitles-default on|off] [--subtitle-size small|medium|large] [--video-bitrate <fit|kbps>] [--fit-to-disc] [--title-names <a;b;...>] [--dual-layer] [--generate-subtitles [--subtitle-language <code>]] [--speed <X|max>] [--no-verify] [--no-burnfree] [--overwrite] [--fill-picture <file.png>|auto [--disc-preset <id>]] [--post-action none|eject|sound|eject-sound|shutdown] [--telemetry-out <path>] [--native [--test-write | --test-first] [--log-dir <folder>]] [--json]");
@@ -4513,8 +4527,9 @@ public static partial class CliCommandRunner
         stdout.WriteLine("  rip --drive <id> --output <file.iso|file.bin> [--raw] [--json]");
         stdout.WriteLine("      Rips optical disc to an ISO or raw BIN+CUE image.");
         stdout.WriteLine("  rip-audio --drive <id> --output <folder> [--mode track|image-cue] [--format wav|flac|mp3|opus|aac[,...]] [--bitrate <kbps>] [--mp3-bitrate <kbps> | --mp3-quality V0..V9] [--opus-bitrate <kbps>] [--aac-bitrate <kbps>] [--library <folder>] [--naming <template>] [--tracks 1,3,5] [--lookup] [--release <n|mbid>] [--no-cover-lookup] [--no-folder-image] [--overwrite] [--keep-wav] [--continue-on-error] [--read-offset <samples>] [--refresh-offsets] [--verify-accuraterip] [--no-verify-ctdb] [--no-ctdb-repair] [--no-secure] [--repair] [--de-emphasis] [--json]");
-        stdout.WriteLine("  convert-audio --input <file|folder>[;<more>] --output <folder> --format flac|mp3|opus|aac[,...] [--recursive] [--naming <template>] [--overwrite] [--bitrate <kbps>] [--mp3-bitrate <kbps> | --mp3-quality V0..V9] [--opus-bitrate <kbps>] [--aac-bitrate <kbps>] [--json]");
         stdout.WriteLine("      Rips Red Book Audio CD to WAV, FLAC, MP3, Opus or AAC (FLAC, MP3, Opus need the optional ffmpeg; AAC uses the Windows encoder) with CD-Text and optional MusicBrainz lookup. Exit code 2 when sectors may be wrong (still suspect or unreadable).");
+        stdout.WriteLine("  convert-audio --input <file|folder>[;<more>] --output <folder> --format flac|mp3|opus|aac[,...] [--recursive] [--naming <template>] [--overwrite] [--bitrate <kbps>] [--mp3-bitrate <kbps> | --mp3-quality V0..V9] [--opus-bitrate <kbps>] [--aac-bitrate <kbps>] [--json]");
+        stdout.WriteLine("      Converts audio files or a folder to FLAC, MP3, Opus or AAC (FLAC, MP3 and Opus need the optional ffmpeg; AAC uses the Windows encoder).");
         stdout.WriteLine("  copy-disc --source <id> [--target <id>] [--copies <n>] [--speed <X|max>] [--raw] [--native [--log-dir <folder>]] [--allow-suspect] [--keep-image <folder>] [--wait-minutes <n>] [--json]");
         stdout.WriteLine("      Copies a disc, with one drive or two. With one drive (or for each further copy) the tray opens and the copy waits for a blank disc.");
         stdout.WriteLine("      Audio is read with error checks; a copy stops before writing if sectors still read wrong, unless --allow-suspect. --native copies mixed-mode and Enhanced CDs (audio + data sessions) whole.");
@@ -4537,8 +4552,9 @@ public static partial class CliCommandRunner
         stdout.WriteLine("      --health-certificate (off by default) writes discNN.HEALTH.json and .svg next to the disc folder: read-back result, write-speed curve, drive, media ID, date and, for a CD, one read-health pass.");
         stdout.WriteLine("      Burns one staged archive disc (ISO 9660 + Joliet + UDF, closed). With --native, discs the direct writer does not cover go to the Windows writer, and the output says why.");
         stdout.WriteLine("  archive-verify --path <folder|drive> [--json]");
-        stdout.WriteLine("  recover (--drive <id> | --image <file.iso>) --out <folder> [--retries N] [--keep-image] [--json]");
         stdout.WriteLine("      Checks an archive disc against its SHA-256 manifest.");
+        stdout.WriteLine("  recover (--drive <id> | --image <file.iso>) --out <folder> [--retries N] [--keep-image] [--json]");
+        stdout.WriteLine("      Copies the files off a damaged archive disc or image and rebuilds them with its PAR2 recovery data.");
         stdout.WriteLine("  verify --drive <id> --iso <file.iso|.nrg|.cdi|.mdf|.mds|.ccd|.img> [--strict-verify] [--json]");
         stdout.WriteLine("      Verifies disc sectors against an ISO image with SHA-256 and defect mapping.");
         stdout.WriteLine("  verify --drive <id> --cue <file.cue> [--title <album>] [--artist <name>] [--no-cd-text] [--write-offset <samples|auto>] [--log-dir <folder>] [--json]");

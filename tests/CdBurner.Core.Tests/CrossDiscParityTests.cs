@@ -318,6 +318,40 @@ public sealed class CrossDiscParityTests : IDisposable
         Assert.Contains("unavailable", report.Problem!, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Fact]
+    public async Task UnreadableFileOnASurvivingDisc_UsesTheSpareParityDisc()
+    {
+        var (_, _, plan, staged, hashes) = await BuildAndStageSpanAsync("ioerr", parityDiscCount: 2);
+        string output = Path.Combine(_root, "ioerr_rebuilt");
+        string[] available = [staged[0].DiscRoot, staged[2].DiscRoot, staged[3].DiscRoot, staged[4].DiscRoot];
+        string bad = Path.Combine(staged[0].DiscRoot, plan.Discs[0].Files.First(f => f.SizeBytes > 0).RelativePath);
+
+        // Another process's lock: the file is listed with its right size, but reading it fails, as on a scratched disc.
+        using (new FileStream(bad, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            var report = await ArchiveRecoveryService.RebuildMissingDiscAsync(available, 2, output);
+            Assert.True(report.Success, report.Problem);
+            Assert.DoesNotContain(1, report.SourceDiscNumbersUsed);
+        }
+        AssertRebuilt();
+
+        // Without a spare parity disc it fails, says which disc, and leaves the output folder ready for another try.
+        Directory.Delete(output, recursive: true);
+        using (new FileStream(bad, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            var ex = await Assert.ThrowsAsync<IOException>(() =>
+                ArchiveRecoveryService.RebuildMissingDiscAsync(available[..3], 2, output));
+            Assert.Contains("Disc 1", ex.Message, StringComparison.Ordinal);
+            Assert.Empty(Directory.EnumerateFileSystemEntries(output));
+        }
+        Assert.True((await ArchiveRecoveryService.RebuildMissingDiscAsync(available[..3], 2, output)).Success);
+        AssertRebuilt();
+
+        void AssertRebuilt() => Assert.All(plan.Discs[1].Files, f => Assert.Equal(
+            hashes[f.RelativePath],
+            Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(Path.Combine(output, f.RelativePath))))));
+    }
+
     private async Task<(string SrcDir, string StagingDir, ArchivePlan Plan, IReadOnlyList<ArchiveStagedDisc> Staged, Dictionary<string, string> Hashes)>
         BuildAndStageSpanAsync(string name, int parityDiscCount)
     {

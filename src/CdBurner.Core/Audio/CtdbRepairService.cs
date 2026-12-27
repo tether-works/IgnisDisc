@@ -70,6 +70,25 @@ public sealed record CtdbRepairResult(
     /// <summary>Corrected tracks (empty unless the audio was corrected).</summary>
     public IReadOnlyList<CtdbCorrectedTrack> CorrectedTracks => Tracks ?? Array.Empty<CtdbCorrectedTrack>();
 
+    /// <summary>
+    /// How far the rip's alignment is from the database entry that its audio, repaired if necessary, reproduces.
+    /// Null when no entry was reproduced, or when it was at the rip's own alignment.
+    /// </summary>
+    public int? MatchedAtOffsetSamples =>
+        EntryId != null && OffsetSamples != 0 && Status is CtdbRepairStatus.NotNeeded or CtdbRepairStatus.Repaired
+            ? OffsetSamples
+            : null;
+
+    /// <summary>
+    /// Text for a disc or track whose checksum is not among the database's submissions. The direct comparison only
+    /// works at the rip's own read offset, so a perfect rip fails it when the drive's offset is not set or the disc is
+    /// another pressing; the search across offsets made for the repair then tells the two cases apart.
+    /// </summary>
+    public static string DescribeMismatch(CtdbRepairResult? repair, int totalSubmissions) =>
+        repair?.MatchedAtOffsetSamples is int offset
+            ? $"matches at a read offset {offset:+#;-#} samples away{(repair.Status == CtdbRepairStatus.Repaired ? " after the repair" : "")}"
+            : $"NOT accurate (0/{totalSubmissions} submissions match)";
+
     /// <summary>One line per corrected track for text reports.</summary>
     public IEnumerable<string> DescribeTracks() => CorrectedTracks.Select(t =>
         $"Track {t.TrackNumber:D2}: {t.CorrectedSamples} sample(s) corrected, AccurateRip " +

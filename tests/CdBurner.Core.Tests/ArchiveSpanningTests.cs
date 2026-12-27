@@ -198,6 +198,30 @@ public sealed class ArchiveSpanningTests : IDisposable
         Assert.Throws<InvalidOperationException>(() => Plan(files, ArchivePackingMode.FirstFitDecreasing, ceiling: 5));
     }
 
+    [Theory]
+    [InlineData("RECOVERY/recovery.par2", false)]
+    [InlineData("recovery/old.vol0+1.PAR2", false)]
+    [InlineData("Recovery/notes.txt", true)]
+    [InlineData("backup/recovery/recovery.par2", true)]
+    public async Task StageAsync_RefusesSourcePar2FilesInTheDiscsOwnRecoveryFolder(string relativePath, bool allowed)
+    {
+        string source = Path.Combine(TempDir(), "a.bin");
+        string staging = Path.Combine(TempDir(), "staged");
+        await File.WriteAllBytesAsync(source, new byte[1024]);
+        var plan = new ArchivePlan("recov", DiscMediaType.CdR, 0, 1000,
+            [new ArchiveDiscPlan(1, [new ArchiveSourceFile(source, relativePath, 1024)], 1024, 1)],
+            1024, CeilingSectorsPerDisc: 1000, FillFreeSpace: false);
+
+        if (allowed)
+        {
+            Assert.Single(await ArchiveStager.StageAsync(plan, staging, par2Path: null));
+            return;
+        }
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => ArchiveStager.StageAsync(plan, staging, par2Path: null));
+        Assert.Contains("RECOVERY", ex.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task StageAsync_RejectsNtfsCaseCollisionCleanly_AndCleansPartialDiscDirectories()
     {

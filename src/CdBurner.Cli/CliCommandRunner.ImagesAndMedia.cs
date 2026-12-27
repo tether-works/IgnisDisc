@@ -740,6 +740,12 @@ public static partial class CliCommandRunner
             throw new DirectoryNotFoundException($"DVD-Video input path does not exist: '{input}'.");
         }
 
+        if (string.Equals(Path.GetFileName(Path.TrimEndingDirectorySeparator(output)), "VIDEO_TS", StringComparison.OrdinalIgnoreCase))
+        {
+            // The disc folder is the one that holds VIDEO_TS.
+            output = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(output)) ?? output;
+        }
+
         bool outputIsIso = string.Equals(Path.GetExtension(output), ".iso", StringComparison.OrdinalIgnoreCase);
         if (outputIsIso)
         {
@@ -766,9 +772,11 @@ public static partial class CliCommandRunner
             : (analysis.SuggestedVolumeLabel ?? "DVD_VIDEO");
         var authorOptions = BuildDvdAuthoringOptions(cmd, effectiveLabel);
 
+        string[] sources = allTokensExist ? pathTokens : [input];
+        using var replacement = outputIsIso ? null : AuthoredFolderReplacement.StartIfNeeded(output, sources, "VIDEO_TS", "AUDIO_TS");
         string stagingRoot = outputIsIso
             ? Path.Combine(Path.GetTempPath(), "IgnisDisc_CliAuthor_" + Guid.NewGuid().ToString("N"))
-            : output;
+            : replacement?.StagingFolder ?? output;
 
         try
         {
@@ -794,9 +802,15 @@ public static partial class CliCommandRunner
                 compiledSourceRoot = analysis.ExistingVideoTsPath ?? input;
                 if (!outputIsIso)
                 {
-                    CopyPreparedDvdTreeToOutput(compiledSourceRoot, output, overwrite);
-                    compiledSourceRoot = output;
+                    CopyPreparedDvdTreeToOutput(compiledSourceRoot, stagingRoot, overwrite);
+                    compiledSourceRoot = stagingRoot;
                 }
+            }
+
+            if (replacement != null)
+            {
+                replacement.Commit();
+                compiledSourceRoot = output;
             }
 
             var (root, validation) = CompileDvdDirectory(compiledSourceRoot, effectiveLabel);

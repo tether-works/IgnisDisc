@@ -233,17 +233,12 @@ public static partial class CliCommandRunner
             {
                 throw new CommandLineException($"Target folder '{output}' already contains a BDMV folder. Pass --overwrite to replace it.");
             }
-            Directory.Delete(Path.Combine(output, "BDMV"), recursive: true);
-            string certificate = Path.Combine(output, "CERTIFICATE");
-            if (Directory.Exists(certificate))
-            {
-                Directory.Delete(certificate, recursive: true);
-            }
         }
 
+        using var replacement = outputIsIso ? null : AuthoredFolderReplacement.StartIfNeeded(output, movies, "BDMV", "CERTIFICATE");
         string stagingRoot = outputIsIso
             ? Path.Combine(Path.GetTempPath(), "IgnisDisc_CliBdmv_" + Guid.NewGuid().ToString("N"))
-            : output;
+            : replacement?.StagingFolder ?? output;
         try
         {
             var service = new BdmvAuthoringService { ToolRunner = BdmvToolRunnerOverride.Value ?? new ProcessToolRunner() };
@@ -253,6 +248,7 @@ public static partial class CliCommandRunner
             {
                 throw new InvalidOperationException($"Blu-ray Video authoring failed: {result.ErrorMessage}");
             }
+            replacement?.Commit();
 
             long totalBytes = result.TotalSizeBytes;
             if (outputIsIso)

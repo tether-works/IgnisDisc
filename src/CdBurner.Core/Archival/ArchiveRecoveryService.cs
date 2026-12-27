@@ -662,6 +662,15 @@ public static class ArchiveRecoveryService
                 return attemptResult.Reports;
             }
         }
+        catch
+        {
+            // The folders were empty at the start; half-written files would stop the next attempt.
+            foreach (string outDir in targetDiscOutputs.Values)
+            {
+                CleanDirectoryContents(outDir);
+            }
+            throw;
+        }
         finally
         {
             foreach (var source in openedSources)
@@ -802,7 +811,14 @@ public static class ArchiveRecoveryService
 
                 for (int r = 0; r < neededParity; r++)
                 {
-                    await parityReaders[r].ReadStripeAsync(residualBuffers[r], cancellationToken).ConfigureAwait(false);
+                    try
+                    {
+                        await parityReaders[r].ReadStripeAsync(residualBuffers[r], cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+                    {
+                        return UnreadableDisc(parityReaders[r].DiscNumber, ex);
+                    }
                 }
                 for (int tp = 0; tp < targetParitySlots.Count; tp++)
                 {
@@ -811,7 +827,14 @@ public static class ArchiveRecoveryService
 
                 foreach (int j in survivingDataIndices)
                 {
-                    await dataReaders[j].ReadStripeAsync(readBuffer, cancellationToken).ConfigureAwait(false);
+                    try
+                    {
+                        await dataReaders[j].ReadStripeAsync(readBuffer, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+                    {
+                        return UnreadableDisc(j + 1, ex);
+                    }
                     for (int r = 0; r < neededParity; r++)
                     {
                         CrossDiscReedSolomon.MultiplyXor(codec.GetCoefficient(selectedParitySlots[r], j), readBuffer, residualBuffers[r]);
@@ -962,6 +985,12 @@ public static class ArchiveRecoveryService
             foreach (var w in targetDataWriters.Values) await w.DisposeAsync().ConfigureAwait(false);
             foreach (var pw in targetParityWriters.Values) await pw.DisposeAsync().ConfigureAwait(false);
         }
+
+        // A disc that cannot be read counts as one more missing disc while there is parity left for it.
+        (IReadOnlyList<ArchiveRebuildReport> Reports, int? CorruptDiscToExclude) UnreadableDisc(int discNumber, Exception error) =>
+            neededParity + 1 <= survivingParity.Count
+                ? (Array.Empty<ArchiveRebuildReport>(), discNumber)
+                : throw new IOException($"Disc {discNumber} could not be read, and there is no spare parity disc to replace it: {error.Message}", error);
     }
 
     private static bool CanReadAllFiles(ArchiveParitySet.IArchiveDiscSource source, IReadOnlyList<ParitySetFileEntry> files)

@@ -44,6 +44,13 @@ it:
 - **AccurateRip check** (audio CD ripping; *on by default* in the app's rip options, off unless you pass
   `--verify-accuraterip` or run `detect-offset` on the command line): IDs computed from the disc's table of contents
   are used to download the matching checksum file from `accuraterip.com`.
+- **AccurateRip drive list** (when a CD is ripped from a real drive, or an audio CD is burned with direct drive
+  commands): a public list of drive models and their read offsets, `DriveOffsets.bin`, is downloaded from
+  `accuraterip.com` over plain HTTP, because every drive reads audio slightly shifted. It is kept on your PC and
+  downloaded again when it is a month old. The request names neither your drive nor your disc.
+- **Cover art for the picture on an audio CD** (*off by default*: only with *Fill the empty space with a picture* and
+  its online lookup switched on, or `burn-audio --fill-picture auto --lookup`): the album title and artist you typed are
+  sent to `musicbrainz.org`, and the release found is used to fetch a cover from `coverartarchive.org`.
 - **CUETools Database (CTDB) check** (audio CD ripping from a real drive; *on by default* since version 1.20, before
   that only when you turned it on. Turn it off with *Check and repair with CTDB* in the rip options or in
   Settings, or pass `--no-verify-ctdb` on the command line): before the disc is read, its table of contents

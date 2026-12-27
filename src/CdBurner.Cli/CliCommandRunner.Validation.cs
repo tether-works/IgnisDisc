@@ -95,6 +95,10 @@ public static partial class CliCommandRunner
             }
             return new CommandOptionSpec(flags, options);
         }
+
+        /// <summary>The same spec without the named flags and options, for a command that cannot honour them.</summary>
+        public CommandOptionSpec Without(params string[] names) =>
+            Of(Flags.Except(names, StringComparer.OrdinalIgnoreCase), Options.Except(names, StringComparer.OrdinalIgnoreCase));
     }
 
     private static readonly string[] CalibrationParamOptions =
@@ -146,11 +150,13 @@ public static partial class CliCommandRunner
 
     private static readonly CommandOptionSpec BurnDvdSpec = CommandOptionSpec.Of(
         ["native", "test-write", "test-first", "windows-writer", "no-burnfree", "no-verify", "verify", "overwrite", "confirm-shutdown", "require-book-type", .. DvdAuthoringFlags],
-        ["drive", "video-ts", "input", "speed", "log-dir", "post-action", "fill-picture", "layer-break", "book-type", "telemetry-out", "virtual-media", "virtual-state", .. DvdAuthoringOptions, .. CalibrationParamOptions]);
+        ["drive", "video-ts", "input", "speed", "log-dir", "post-action", "fill-picture", "book-type", "telemetry-out", "virtual-media", "virtual-state", .. DvdAuthoringOptions, .. CalibrationParamOptions]);
 
+    // Several drives at once: no preview, no second session and no picture made for one disc.
     private static readonly CommandOptionSpec DuplicateSpec = CommandOptionSpec.Merge(
         BurnIsoSpec,
-        BurnAudioSpec,
+        BurnAudioSpec.Without("plan-only", "recovery-session", "blue-book", "data-folder", "data-label", "fill-picture",
+            "lookup", "drive-model", "media-id", "store"),
         CommandOptionSpec.Of(
             ["raw", "allow-suspect"],
             ["source", "drives", "disc"]));

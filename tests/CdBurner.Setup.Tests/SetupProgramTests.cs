@@ -111,6 +111,17 @@ public sealed class SetupProgramTests : IDisposable
         Assert.Contains(flag, options.Error);
     }
 
+    [Theory]
+    [InlineData("--instal-dir")]
+    [InlineData("--install-dir=C:\\x")]
+    [InlineData("stray")]
+    public void ParseArguments_RejectsUnknownOption(string arg)
+    {
+        var options = Program.ParseArguments(new[] { "--silent", arg }, @"C:\default");
+        Assert.NotNull(options.Error);
+        Assert.Contains(arg, options.Error);
+    }
+
     [Fact]
     public void ParseArguments_RejectsBlankValue()
     {

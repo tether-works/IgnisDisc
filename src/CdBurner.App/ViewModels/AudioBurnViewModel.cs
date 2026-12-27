@@ -611,6 +611,9 @@ public class AudioBurnViewModel : ObservableObject, IDisposable
         private set => SetProperty(ref _dataSessionSummaryText, value);
     }
 
+    /// <summary>Whether the tray opens after a successful burn (Settings: eject when a burn completes).</summary>
+    public bool EjectAfterBurn { get; set; }
+
     /// <summary>
     /// Whether the Audio CD ripper checks for a session-2 PAR2 recovery volume and repairs damaged samples.
     /// </summary>
@@ -3808,10 +3811,17 @@ public class AudioBurnViewModel : ObservableObject, IDisposable
                     StatusMessage += " " + writerNote;
                 }
             }
-            if (burnResult.Success && !(direct && directEngine?.LastResult?.Verification?.Warning != null))
+            if (burnResult.Success)
             {
                 // A failed burn and a hard-to-read warning already show their own message box.
-                CompletionNotice.Show("Audio CD finished", StatusMessage, success: true);
+                if (!(direct && directEngine?.LastResult?.Verification?.Warning != null))
+                {
+                    CompletionNotice.Show("Audio CD finished", StatusMessage, success: true);
+                }
+                if (EjectAfterBurn)
+                {
+                    PostBurnActionExecutor.Execute(PostBurnAction.Eject, recorder);
+                }
             }
             else
             {
@@ -3865,6 +3875,34 @@ public class AudioBurnViewModel : ObservableObject, IDisposable
         }
     }
 
+    /// <summary>Reports a multi-drive burn that stopped as a whole, before any drive had a result of its own.</summary>
+    private MultiDriveBurnResult StoppedMultiDriveBurn(IReadOnlyList<MultiDriveTargetItem> targets, BurnOperationResult why)
+    {
+        bool cancelled = why.Status == BurnStatus.Cancelled;
+        string message = why.ErrorMessage ?? "Burn cancelled.";
+        var stopped = new MultiDriveBurnResult
+        {
+            Results = targets.Select(t => new MultiDriveTargetResult
+            {
+                DriveId = t.DriveId,
+                Recorder = t.Recorder,
+                Status = cancelled ? MultiDriveBurnStatus.Cancelled : MultiDriveBurnStatus.Failed,
+                Success = false,
+                BurnResult = why,
+                ErrorMessage = message
+            }).ToList(),
+            SummaryMessage = message
+        };
+        foreach (var (target, result) in targets.Zip(stopped.Results))
+        {
+            UiDispatch.InvokeOrMarshal(() => target.ApplyResult(result));
+        }
+        LastBurnResult = why;
+        LastMultiDriveResult = stopped;
+        StatusMessage = message;
+        return stopped;
+    }
+
     /// <summary>
     /// Burns the current Audio CD compilation simultaneously to multiple selected target drives.
     /// </summary>
@@ -3883,6 +3921,13 @@ public class AudioBurnViewModel : ObservableObject, IDisposable
             LastMultiDriveResult = empty;
             StatusMessage = empty.SummaryMessage;
             return empty;
+        }
+
+        if (FillWithPicture)
+        {
+            // The picture is laid out for one disc's free space and drive, so it cannot be shared between drives.
+            return StoppedMultiDriveBurn(chosenTargets, BurnOperationResult.Failed(
+                "Burn not started: the picture for the empty disc space is made for one drive at a time. Switch it off, or burn to one drive."));
         }
 
         if (Tracks.Count == 0)
@@ -4022,6 +4067,10 @@ public class AudioBurnViewModel : ObservableObject, IDisposable
                 {
                     UiDispatch.InvokeOrMarshal(() => row.ApplyResult(r));
                 }
+                if (EjectAfterBurn && r.Success)
+                {
+                    PostBurnActionExecutor.Execute(PostBurnAction.Eject, r.Recorder);
+                }
             }
 
             LastMultiDriveResult = multiResult;
@@ -4035,6 +4084,14 @@ public class AudioBurnViewModel : ObservableObject, IDisposable
                 StatusMessage,
                 multiResult.AllSucceeded);
             return multiResult;
+        }
+        catch (OperationCanceledException)
+        {
+            return StoppedMultiDriveBurn(chosenTargets, BurnOperationResult.CancelledResult(Strings.StatusAudioBurnAudioCdBurnCancelledByUser));
+        }
+        catch (Exception ex)
+        {
+            return StoppedMultiDriveBurn(chosenTargets, BurnOperationResult.Failed($"Burn error: {ex.Message}"));
         }
         finally
         {
@@ -5007,6 +5064,7 @@ public class AudioBurnViewModel : ObservableObject, IDisposable
                     RepairableUnreadableSectors = ctdbCheck != null && !DeEmphasizePreEmphasisTracks ? ctdbCheck.RepairableUnreadableSectors : 0,
                     GenerateCueSheet = true,
                     CueSheetFileName = "album.cue",
+                    OverwriteExisting = OverwriteExistingFiles,
                     ContinueOnUnreadableSector = ContinueOnUnreadable,
                     MetadataOverride = metadataOverride,
                     ExplicitReadOffsetSamples = _explicitReadOffsetOverride,
@@ -5017,7 +5075,7 @@ public class AudioBurnViewModel : ObservableObject, IDisposable
                     CalculateReplayGain = true, // track and album ReplayGain 2.0, same as rip-audio without --no-replaygain
                     CoverArtBytes = coverBytes,
                     CoverArtMimeType = coverMime,
-                    RepairFromRecoverySession = RepairFromRecoverySession,
+                    RepairFromRecoverySession = RepairFromRecoverySession && !IsImageCueMode, // the repair needs separate track files
                     ApplyDeEmphasis = DeEmphasizePreEmphasisTracks,
                     Mode = _ripMode,
                     ImageFormat = IsImageCueMode ? targets[0].Format : AudioRipFormat.Wav,
@@ -5121,18 +5179,29 @@ public class AudioBurnViewModel : ObservableObject, IDisposable
                 // only when a correction was found, and the rip is only changed when it then matches.
                 var knownPressings = accurateRipPressings;
                 var original = ripResult;
-                var checkedRip = await ctdbCheck.CheckAsync(
-                    ctdbHttp!,
-                    original,
-                    repair: true,
-                    knownPressings != null
-                        ? _ => Task.FromResult(knownPressings)
-                        : ct => AccurateRipDatabase.FetchAsync(ctdbHttp!, ids!, cancellationToken: ct),
-                    (wav, flac, ct) => AudioCdRipperService.EncodeFlacImageAsync(
-                        wav, flac, original.CdText, original.TrackInfos.Count, original.ReplayGainAlbumGain, original.ReplayGainAlbumPeak,
-                        coverBytes, coverMime, ffmpegPath, ct),
-                    () => StatusMessage = "The rip differs from the CUETools database; trying to repair it from CTDB parity...",
-                    activeToken).ConfigureAwait(false);
+                CtdbRipCheckResult checkedRip;
+                try
+                {
+                    checkedRip = await ctdbCheck.CheckAsync(
+                        ctdbHttp!,
+                        original,
+                        repair: true,
+                        knownPressings != null
+                            ? _ => Task.FromResult(knownPressings)
+                            : ct => AccurateRipDatabase.FetchAsync(ctdbHttp!, ids!, cancellationToken: ct),
+                        (wav, flac, ct) => AudioCdRipperService.EncodeFlacImageAsync(
+                            wav, flac, original.CdText, original.TrackInfos.Count, original.ReplayGainAlbumGain, original.ReplayGainAlbumPeak,
+                            coverBytes, coverMime, ffmpegPath, ct),
+                        () => StatusMessage = "The rip differs from the CUETools database; trying to repair it from CTDB parity...",
+                        activeToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    // Unreadable sectors were only passed because this step might repair them.
+                    new CtdbRipCheckResult(original, "failed", null, [], null, null, original.BadSectorLbas.Count)
+                        .RejectIfUnrepaired(ContinueOnUnreadable);
+                    throw;
+                }
                 (ripResult, ctdbStatus, ctdbDiscMatch, ctdbTracks, ctdbRepair) =
                     (checkedRip.Rip, checkedRip.Status, checkedRip.DiscMatch, checkedRip.Tracks, checkedRip.Repair);
                 if (checkedRip.Warning != null)
@@ -5256,7 +5325,7 @@ public class AudioBurnViewModel : ObservableObject, IDisposable
                     OutputFormatLabel: string.Join(", ", targets.Select(t => AudioRipFormats.DisplayName(t.Format))));
                 foreach (string logDir in logDirectories)
                 {
-                    string logPath = Path.Combine(logDir, logFileName);
+                    string logPath = Path.Combine(logDir, AudioCdRipperService.FreeFileName(logDir, logFileName, OverwriteExistingFiles));
                     await RipLogFormatter.WriteToFileAsync(logPath, logContext, activeToken).ConfigureAwait(false);
                     ripLogPaths.Add(logPath);
                 }
@@ -5325,7 +5394,7 @@ public class AudioBurnViewModel : ObservableObject, IDisposable
                 if (ctdbStatus != null)
                 {
                     string discLine = ctdbDiscMatch is { } dm && ripResult.CtdbDiscCrc is uint discCrc
-                        ? $"{ctdbStatus} (disc {(dm.Matched ? $"accurate, confidence {dm.Confidence}/{dm.TotalSubmissions}" : $"NOT accurate, 0/{dm.TotalSubmissions} submissions match")}, crc {discCrc:x8})"
+                        ? $"{ctdbStatus} (disc {(dm.Matched ? $"accurate, confidence {dm.Confidence}/{dm.TotalSubmissions}" : CtdbRepairResult.DescribeMismatch(ctdbRepair, dm.TotalSubmissions))}, crc {discCrc:x8})"
                         : ctdbStatus;
                     sb.AppendLine($"  CTDB:             {discLine}");
                     foreach (var (info, verdict) in ctdbTracks)
@@ -5334,7 +5403,7 @@ public class AudioBurnViewModel : ObservableObject, IDisposable
                             ? "not in database"
                             : verdict.IsAccurate
                                 ? $"accurate (confidence {verdict.Confidence}/{verdict.TotalSubmissions})"
-                                : $"NOT accurate (0/{verdict.TotalSubmissions} submissions match)";
+                                : CtdbRepairResult.DescribeMismatch(ctdbRepair, verdict.TotalSubmissions);
                         sb.AppendLine($"    Track {info.TrackNumber:D2}: {line}  [ctdb {info.CtdbTrackCrc:x8}]");
                     }
                 }

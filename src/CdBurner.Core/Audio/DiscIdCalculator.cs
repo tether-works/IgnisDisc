@@ -94,8 +94,10 @@ public static class DiscIdCalculator
         var lastAny = allTracks[^1];
         int discLeadOutLba = lastAny.StartLba + lastAny.SectorCount;
 
+        // MusicBrainz leaves out data tracks after the last audio track, but counts one before it (mixed-mode discs).
         string musicBrainzId = CalculateMusicBrainzId(
-            audioTracks[0].TrackNumber, lastAudio.TrackNumber, audioLeadOutLba, audioTracks);
+            allTracks[0].TrackNumber, lastAudio.TrackNumber, audioLeadOutLba,
+            allTracks.Where(t => t.TrackNumber <= lastAudio.TrackNumber).ToList());
 
         uint freeDbId = CalculateFreeDbId(allTracks, discLeadOutLba);
 
@@ -168,7 +170,7 @@ public static class DiscIdCalculator
     /// lead-out frame offset (8 digits) and the frame offsets of tracks 1..99 (8 digits each, 0 for absent tracks),
     /// then base64 with '+', '/', '=' replaced by '.', '_', '-'.
     /// </summary>
-    internal static string CalculateMusicBrainzId(int firstTrack, int lastTrack, int leadOutLba, IReadOnlyList<DiscTocTrack> audioTracks)
+    internal static string CalculateMusicBrainzId(int firstTrack, int lastTrack, int leadOutLba, IReadOnlyList<DiscTocTrack> tracks)
     {
         var sb = new StringBuilder(4 + 8 * 100);
         sb.Append(firstTrack.ToString("X2"));
@@ -176,7 +178,7 @@ public static class DiscIdCalculator
         sb.Append((leadOutLba + LeadInFrames).ToString("X8"));
 
         var offsets = new int[100];
-        foreach (var track in audioTracks)
+        foreach (var track in tracks)
         {
             if (track.TrackNumber is >= 1 and <= 99)
             {

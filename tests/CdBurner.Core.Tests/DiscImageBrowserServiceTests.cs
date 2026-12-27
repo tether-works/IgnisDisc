@@ -412,6 +412,50 @@ public sealed class DiscImageBrowserServiceTests : IDisposable
         return raw;
     }
 
+    [Fact]
+    public async Task ExtractAsync_NamesDifferingOnlyInCase_ExtractsBothAndWarns()
+    {
+        byte[] iso = BuildSingleFileRawIso("README", "first file"u8.ToArray());
+        Array.Resize(ref iso, 21 * 2048);
+        "second"u8.CopyTo(iso.AsSpan(20 * 2048));
+        Span<byte> dir = iso.AsSpan(18 * 2048, 2048);
+        int end = 0;
+        while (dir[end] != 0) end += dir[end];
+        WriteIsoDirRecord(dir[end..], 20, 6, 0x00, "readme"u8.ToArray());
+        string isoPath = Path.Combine(_tempDir, "case.iso");
+        await File.WriteAllBytesAsync(isoPath, iso);
+        string outDir = Path.Combine(_tempDir, "case_out");
+
+        var result = await _service.ExtractAsync(isoPath, new DiscImageExtractionOptions(outDir));
+
+        Assert.Equal(2, result.ExtractedFileCount);
+        Assert.Equal(["first file", "second"], Directory.GetFiles(outDir).Select(File.ReadAllText).Order());
+        Assert.Contains(result.Warnings, w => w.Contains("letter case", StringComparison.Ordinal));
+        string one = Path.Combine(_tempDir, "case_one");
+        Assert.Equal(1, (await _service.ExtractAsync(isoPath, new DiscImageExtractionOptions(one, EntryPaths: ["README"]))).ExtractedFileCount);
+    }
+
+    [Fact]
+    public async Task ExtractAsync_FailedFile_LeavesNoPartialFile_AndKeepsTheOldOne()
+    {
+        byte[] iso = BuildSingleFileRawIso("DATA.BIN", new byte[2048]);
+        WriteIsoDirRecord(iso.AsSpan(18 * 2048 + 68, 64), 19, 50_000, 0x00, "DATA.BIN"u8.ToArray()); // runs past the end
+        string isoPath = Path.Combine(_tempDir, "short.iso");
+        await File.WriteAllBytesAsync(isoPath, iso);
+        string outDir = Path.Combine(_tempDir, "short_out");
+
+        await Assert.ThrowsAnyAsync<Exception>(() => _service.ExtractAsync(isoPath, new DiscImageExtractionOptions(outDir)));
+        Assert.False(Directory.Exists(outDir) && Directory.EnumerateFileSystemEntries(outDir).Any());
+
+        Directory.CreateDirectory(outDir);
+        string existing = Path.Combine(outDir, "DATA.BIN");
+        await File.WriteAllTextAsync(existing, "old");
+        await Assert.ThrowsAnyAsync<Exception>(() =>
+            _service.ExtractAsync(isoPath, new DiscImageExtractionOptions(outDir, OverwriteExisting: true)));
+        Assert.Equal("old", await File.ReadAllTextAsync(existing));
+        Assert.Equal([existing], Directory.GetFiles(outDir));
+    }
+
     private static byte[] BuildSingleFileRawIso(string fileName, byte[] fileData)
     {
         byte[] iso = new byte[20 * 2048];

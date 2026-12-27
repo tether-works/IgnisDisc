@@ -603,7 +603,14 @@ public sealed class MultiDriveBurnCoordinator
             AlbumTitle = source.AlbumTitle,
             AlbumPerformer = source.AlbumPerformer,
             Songwriter = source.Songwriter,
+            Composer = source.Composer,
+            Arranger = source.Arranger,
+            Message = source.Message,
+            DiscId = source.DiscId,
             UpcEan = source.UpcEan,
+            CoverArtPath = source.CoverArtPath,
+            CoverArtBytes = source.CoverArtBytes,
+            CoverArtMimeType = source.CoverArtMimeType,
             RecordingMode = source.RecordingMode,
             NormalizeAllTracks = source.NormalizeAllTracks,
             UseRmsLoudnessLeveling = source.UseRmsLoudnessLeveling,
@@ -658,6 +665,7 @@ public sealed class MultiDriveBurnCoordinator
                 t.NormalizeAudio,
                 clonedFactory)
             {
+                Album = t.Album,
                 Songwriter = t.Songwriter,
                 Composer = t.Composer,
                 Arranger = t.Arranger,
@@ -667,12 +675,14 @@ public sealed class MultiDriveBurnCoordinator
                 AlbumSource = clonedAlbum,
                 HiddenAudioAlbumSource = clonedHiddenAlbum,
                 Index00LeadFrames = t.Index00LeadFrames,
+                HiddenAudioFilePath = t.HiddenAudioFilePath,
                 HiddenAudioPcmStreamFactory = clonedHiddenFactory,
                 HiddenAudioFrames = t.HiddenAudioFrames,
                 HiddenAudioIsPreGapPicture = t.HiddenAudioIsPreGapPicture,
                 IsPictureTrack = t.IsPictureTrack,
                 PreEmphasis = t.PreEmphasis,
                 CopyPermitted = t.CopyPermitted,
+                FourChannel = t.FourChannel,
                 DataTrack = t.DataTrack != null
                     ? new DataTrackImage(t.DataTrack.FilePath, t.DataTrack.OffsetBytes, t.DataTrack.SectorCount, t.DataTrack.SectorSize, t.DataTrack.Mode)
                     : null,

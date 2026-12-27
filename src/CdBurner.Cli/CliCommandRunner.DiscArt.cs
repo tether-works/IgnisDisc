@@ -420,6 +420,10 @@ public static partial class CliCommandRunner
         string image = Path.GetFullPath(cmd.GetRequiredOption("image", "--image <file.iso|.cue>"));
         string driveId = ResolveTargetDriveId(cmd);
         string extension = Path.GetExtension(image).ToLowerInvariant();
+        if (cmd.HasFlag("plan-only") && extension == ".iso")
+        {
+            throw new CommandLineException("--plan-only only previews a .cue burn; it does not apply to an .iso image. Nothing was written.");
+        }
         var forwarded = new CommandLineArgs();
         foreach (var option in cmd.Options) forwarded.Options[option.Key] = option.Value;
         foreach (string flag in cmd.Flags) forwarded.Flags.Add(flag);

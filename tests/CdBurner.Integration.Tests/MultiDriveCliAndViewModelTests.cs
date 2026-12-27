@@ -327,6 +327,67 @@ public sealed class MultiDriveCliAndViewModelTests : IDisposable
         Assert.Equal(MultiDriveBurnStatus.Failed, vm.MultiDriveTargets[1].Status);
         Assert.Equal(MultiDriveBurnStatus.Succeeded, vm.MultiDriveTargets[2].Status);
     }
+
+    [Fact]
+    public async Task AudioBurnViewModel_PictureFillOnSeveralDrives_IsRefusedBeforeWriting()
+    {
+        using var dm = CreateThreeDriveManager(() => VirtualDiscMedium.CreateBlankCdR700());
+        var vm = new AudioBurnViewModel(dm, new VirtualBurnEngine()) { FillWithPicture = true };
+        vm.AddAudioFiles(new[] { CreateTestWav("fill.wav") });
+        foreach (var t in vm.MultiDriveTargets) t.IsSelected = true;
+
+        var res = await vm.StartAudioBurnAsync();
+
+        Assert.False(res.Success);
+        Assert.Contains("one drive at a time", vm.StatusMessage);
+        Assert.Equal(3, vm.LastMultiDriveResult!.FailedCount);
+        Assert.All(dm.GetRecorders(), r => Assert.True(r.QueryMediaStatus().IsBlank));
+    }
+
+    [Fact]
+    public async Task ImageStudioViewModel_SeveralDrives_EjectsOnlyTheDiscsThatWereWritten()
+    {
+        using var dm = CreateThreeDriveManager(() => VirtualDiscMedium.CreateBlankCdR700());
+        var d2 = (VirtualDiscRecorder)dm.GetRecorderById("VDRV-02")!;
+        d2.ConfigureVirtualDrive = mmc => mmc.WriteErrorAtLba = 10;
+        var vm = new ImageStudioViewModel(dm, new VirtualBurnEngine())
+        {
+            SourceImagePath = await CreateTestIsoAsync("eject.iso"),
+            UseDirectDriveCommands = true,
+            DirectBurnLogDirectory = Path.Combine(_tempDir, "eject-logs"),
+            SelectedPostBurnAction = PostBurnAction.Eject
+        };
+
+        var res = await vm.BurnImageToMultipleDrivesAsync(vm.MultiDriveTargets.ToList());
+
+        Assert.Equal(1, res.FailedCount);
+        foreach (var target in res.Results)
+        {
+            Assert.Equal(target.Success, ((VirtualDiscRecorder)target.Recorder!).TrayOpen);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task EjectAfterBurnSetting_ReachesTheAudioImageAndArchiveScreens(bool eject)
+    {
+        using var dm = CreateThreeDriveManager(() => VirtualDiscMedium.CreateBlankCdR700());
+        using var main = new MainViewModel(dm, new VirtualBurnEngine());
+        main.Settings.EjectAfterBurnByDefault = eject;
+        main.ApplySettingsToWorkspaces();
+
+        Assert.Equal(eject, main.AudioBurn.EjectAfterBurn);
+        Assert.Equal(eject, main.Archive.EjectAfterBurn);
+        Assert.Equal(eject ? PostBurnAction.Eject : PostBurnAction.None, main.ImageStudio.SelectedPostBurnAction);
+
+        main.AudioBurn.AddAudioFiles(new[] { CreateTestWav("eject.wav") });
+        var drive = (VirtualDiscRecorder)dm.GetRecorderById("VDRV-01")!;
+        main.AudioBurn.SelectedRecorder = drive;
+        main.AudioBurn.DirectBurnLogDirectory = Path.Combine(_tempDir, "eject-audio-logs");
+        Assert.True((await main.AudioBurn.StartAudioBurnAsync()).Success, main.AudioBurn.StatusMessage);
+        Assert.Equal(eject, drive.TrayOpen);
+    }
 }
 
 [Collection(WpfApplicationCollection.Name)]

@@ -488,45 +488,7 @@ public sealed class AudioLibraryExporter
         {
             EnsureDirectory(targetDir, createdDirs);
 
-            if (!sameDir)
-            {
-                bool imageExisted = File.Exists(destImagePath);
-                if (options.KeepWav && format == AudioRipFormat.Wav)
-                {
-                    File.Copy(rip.ImageFilePath, destImagePath, overwrite: true);
-                }
-                else
-                {
-                    File.Move(rip.ImageFilePath, destImagePath, overwrite: true);
-                }
-                if (!imageExisted)
-                {
-                    created.Add(destImagePath);
-                }
-
-                if (destCuePath != null && rip.CueSheetPath != null && File.Exists(rip.CueSheetPath))
-                {
-                    string cueText = await File.ReadAllTextAsync(rip.CueSheetPath, cancellationToken).ConfigureAwait(false);
-                    string rewritten = RewriteSingleImageCueFileName(cueText, Path.GetFileName(rip.ImageFilePath), Path.GetFileName(destImagePath));
-                    bool cueExisted = File.Exists(destCuePath);
-                    await File.WriteAllTextAsync(destCuePath, rewritten, cancellationToken).ConfigureAwait(false);
-                    if (!cueExisted)
-                    {
-                        created.Add(destCuePath);
-                    }
-                    cueSheets.Add(destCuePath);
-
-                    if (!options.KeepWav || format != AudioRipFormat.Wav)
-                    {
-                        TryDelete(rip.CueSheetPath, warnings);
-                    }
-                }
-            }
-            else if (destCuePath != null)
-            {
-                cueSheets.Add(destCuePath);
-            }
-
+            // The image is the only copy of the rip, so it moves last: until then a failure leaves it where it was.
             if (format == AudioRipFormat.Flac && album.CoverBytes is { Length: > 0 })
             {
                 var tags = new AudioTrackTags(
@@ -540,7 +502,7 @@ public sealed class AudioLibraryExporter
                     ReplayGainAlbumPeak: rip.ReplayGainAlbumPeak.HasValue ? ReplayGainCalculator.FormatPeak(rip.ReplayGainAlbumPeak.Value) : null,
                     CoverArtBytes: album.CoverBytes,
                     CoverArtMimeType: CoverMime(album));
-                FlacEncoder.EmbedCoverArtAndReplayGain(destImagePath, tags);
+                FlacEncoder.EmbedCoverArtAndReplayGain(rip.ImageFilePath, tags);
             }
 
             if (album.CoverBytes is { Length: > 0 } && options.WriteFolderImage)
@@ -557,10 +519,51 @@ public sealed class AudioLibraryExporter
                     folderImages.Add(imagePath);
                 }
             }
+
+            if (destCuePath != null)
+            {
+                if (!sameDir)
+                {
+                    string cueText = await File.ReadAllTextAsync(rip.CueSheetPath!, cancellationToken).ConfigureAwait(false);
+                    string rewritten = RewriteSingleImageCueFileName(cueText, Path.GetFileName(rip.ImageFilePath), Path.GetFileName(destImagePath));
+                    if (!File.Exists(destCuePath))
+                    {
+                        created.Add(destCuePath);
+                    }
+                    await File.WriteAllTextAsync(destCuePath, rewritten, cancellationToken).ConfigureAwait(false);
+                }
+                cueSheets.Add(destCuePath);
+            }
+
+            if (!sameDir)
+            {
+                bool keepSource = options.KeepWav && format == AudioRipFormat.Wav;
+                if (!File.Exists(destImagePath))
+                {
+                    created.Add(destImagePath);
+                }
+                if (keepSource)
+                {
+                    File.Copy(rip.ImageFilePath, destImagePath, overwrite: true);
+                }
+                else
+                {
+                    File.Move(rip.ImageFilePath, destImagePath, overwrite: true);
+                    if (destCuePath != null)
+                    {
+                        TryDelete(rip.CueSheetPath!, warnings);
+                    }
+                }
+            }
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex)
         {
             var leftovers = Rollback(created, createdDirs);
+            if (ex is OperationCanceledException)
+            {
+                throw;
+            }
+
             string message = $"Image + CUE export failed: {ex.Message}";
             if (leftovers.Count > 0)
             {

@@ -109,6 +109,7 @@ if (-not $SkipFirebaseDeploy) {
     Push-Location $RepoRoot
     try {
         & npx --yes firebase-tools deploy --only hosting --project $FirebaseProjectId
+        if ($LASTEXITCODE -ne 0) { throw "firebase deploy failed with exit code $LASTEXITCODE" }
     }
     finally {
         Pop-Location

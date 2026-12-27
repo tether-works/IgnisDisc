@@ -488,4 +488,24 @@ public class MultiSessionTests
         public void ReleaseExclusiveAccess() => _inner.ReleaseExclusiveAccess();
         public void Dispose() { }
     }
+
+    [Fact]
+    public async Task ImportSessionTree_FileOf4GbOrMore_IsRefusedInsteadOfShortened()
+    {
+        var root = CompilationDirectory.CreateRoot();
+        root.AddFile("BIG.BIN", new byte[5_000]);
+        using var image = new MemoryStream();
+        await IsoUdfImageBuilder.BuildAsync(root, image, new IsoBuildOptions(IncludeJoliet: false, IncludeUdf: false));
+
+        // Give the file the size the builder records in ISO 9660 for anything larger than 4 GiB (both byte orders).
+        byte[] small = [0x88, 0x13, 0, 0, 0, 0, 0x13, 0x88];
+        byte[] big = [0x00, 0xF8, 0xFF, 0xFF, 0xFF, 0xFF, 0xF8, 0x00];
+        byte[] bytes = image.ToArray();
+        int at = bytes.AsSpan().IndexOf(small);
+        Assert.True(at > 0);
+        big.CopyTo(bytes, at);
+
+        var error = Assert.Throws<NotSupportedException>(() => MultiSessionManager.ImportSessionTree(new MemoryStream(bytes)));
+        Assert.Contains("BIG.BIN", error.Message);
+    }
 }
