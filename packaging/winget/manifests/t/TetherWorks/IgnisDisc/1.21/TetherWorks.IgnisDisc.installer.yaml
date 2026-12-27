@@ -25,7 +25,7 @@ AppsAndFeaturesEntries:
 Installers:
   - Architecture: x64
     InstallerUrl: https://github.com/tether-works/IgnisDisc/releases/download/v1.21/IgnisDisc-Setup.exe
-    InstallerSha256: 4C8B3DC260E52F89E1A90668AA294C3952B309149F1BBE487B60A422365F9A37
+    InstallerSha256: F45425CB1921F42F8FE4F006095E5CFCDD141089871127C092DBCF431D82FBEE
 ManifestType: installer
 ManifestVersion: 1.6.0
 
