@@ -31,17 +31,7 @@ public partial class DataBurnView : UserControl
 
         if (e.Data.GetData(DataFormats.FileDrop) is string[] droppedPaths)
         {
-            foreach (var path in droppedPaths)
-            {
-                if (Directory.Exists(path))
-                {
-                    vm.AddFolder(path);
-                }
-                else if (File.Exists(path))
-                {
-                    vm.AddFile(path);
-                }
-            }
+            vm.AddPaths(droppedPaths);
         }
     }
 }

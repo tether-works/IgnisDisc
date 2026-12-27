@@ -58,6 +58,12 @@ public class AudioRipOptions
     public bool OverwriteExisting { get; set; }
 
     /// <summary>
+    /// Asked once the track names are known and before any audio is read: returns a file the finished rip would have
+    /// to replace, or null. For callers that save the rip under other names than the ripper's own WAV files.
+    /// </summary>
+    public Func<CdTextAlbumMetadata?, IReadOnlyList<AudioDiscoveredTrack>, string?>? FindExistingOutput { get; set; }
+
+    /// <summary>
     /// Optional subset of 1-based track numbers to rip. If null or empty, all tracks are ripped.
     /// </summary>
     public IReadOnlyList<int>? TrackNumbersToRip { get; set; }
@@ -751,6 +757,7 @@ public class AudioCdRipperService
             GenerateCueSheet = options.GenerateCueSheet,
             CueSheetFileName = options.CueSheetFileName,
             OverwriteExisting = options.OverwriteExisting,
+            FindExistingOutput = options.FindExistingOutput,
             TrackNumbersToRip = options.TrackNumbersToRip,
             MetadataOverride = options.MetadataOverride,
             ReadOffsetSamples = offsetResolution.OffsetSamples,
@@ -820,7 +827,8 @@ public class AudioCdRipperService
             {
                 plannedNames.Add(HiddenTrackFileName(cdText, tracksToRip.First(t => t.TrackNumber == 1)));
             }
-            string? existing = plannedNames.Select(n => Path.Combine(finalDirectory, n)).FirstOrDefault(File.Exists);
+            string? existing = plannedNames.Select(n => Path.Combine(finalDirectory, n)).FirstOrDefault(File.Exists)
+                ?? options.FindExistingOutput?.Invoke(cdText, tracksToRip);
             if (existing != null)
             {
                 return AudioCdRipResult.Failed($"'{existing}' already exists. Use --overwrite (or choose another folder) to replace it.");
@@ -1766,7 +1774,10 @@ public class AudioCdRipperService
             ReplayGainAlbumGain: albumGain.HasValue ? ReplayGainCalculator.FormatGainDb(albumGain.Value) : null,
             ReplayGainAlbumPeak: albumPeak.HasValue ? ReplayGainCalculator.FormatPeak(albumPeak.Value) : null,
             CoverArtBytes: coverArtBytes,
-            CoverArtMimeType: coverArtMimeType);
+            CoverArtMimeType: coverArtMimeType)
+        {
+            AlbumArtist = albumPerformer == "Unknown Artist" ? null : albumPerformer
+        };
 
         string tempFlacPath = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(flacPath))!, $".~{stem}-{Guid.NewGuid():N}.flac");
         try
@@ -1925,11 +1936,14 @@ public class AudioCdRipperService
     {
         private readonly Stream _inner;
         private readonly long _length;
+        private readonly bool _ownsInner;
         private long _remaining;
 
-        public BoundedReadStream(Stream inner, long remainingBytes)
+        /// <param name="ownsInner">Close <paramref name="inner"/> with this stream; false when the caller goes on using it.</param>
+        public BoundedReadStream(Stream inner, long remainingBytes, bool ownsInner = false)
         {
             _inner = inner;
+            _ownsInner = ownsInner;
             _length = remainingBytes;
             _remaining = remainingBytes;
         }
@@ -1947,6 +1961,15 @@ public class AudioCdRipperService
             int read = _inner.Read(buffer, offset, toRead);
             _remaining -= read;
             return read;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && _ownsInner)
+            {
+                _inner.Dispose();
+            }
+            base.Dispose(disposing);
         }
 
         public override void Flush() { }

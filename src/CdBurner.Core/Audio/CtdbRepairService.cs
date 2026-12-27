@@ -701,7 +701,7 @@ public static class CtdbRepairService
         {
             var fs = new FileStream(_tracks[index].FilePath, FileMode.Open, FileAccess.Read, FileShare.Read);
             fs.Position = _dataOffsets[index];
-            return new AudioCdRipperService.BoundedReadStream(fs, _dataLengths[index]);
+            return new AudioCdRipperService.BoundedReadStream(fs, _dataLengths[index], ownsInner: true);
         }
 
         /// <summary>Reads every track in order, applying <paramref name="corrections"/> (sorted by symbol) on the way.</summary>

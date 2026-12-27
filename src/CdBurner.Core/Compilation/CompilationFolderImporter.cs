@@ -15,11 +15,13 @@ public static class CompilationFolderImporter
     /// When false, unreadable entries are skipped (the CLI's historical behaviour for ad-hoc data discs).
     /// </param>
     /// <param name="skipFile">Optional filter; return true to leave a file out.</param>
-    public static void Import(CompilationDirectory target, string sourceFolder, bool strict, Func<string, bool>? skipFile = null)
+    /// <param name="unreadable">When not strict, gets the path of every file or folder that was left out because it could not be read.</param>
+    public static void Import(
+        CompilationDirectory target, string sourceFolder, bool strict, Func<string, bool>? skipFile = null, ICollection<string>? unreadable = null)
     {
         ArgumentNullException.ThrowIfNull(target);
         var activeAncestors = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        ImportCore(target, sourceFolder, strict, skipFile, activeAncestors, depth: 0);
+        ImportCore(target, sourceFolder, strict, skipFile, unreadable, activeAncestors, depth: 0);
     }
 
     private static void ImportCore(
@@ -27,6 +29,7 @@ public static class CompilationFolderImporter
         string sourceFolder,
         bool strict,
         Func<string, bool>? skipFile,
+        ICollection<string>? unreadable,
         HashSet<string> activeAncestors,
         int depth)
     {
@@ -67,6 +70,7 @@ public static class CompilationFolderImporter
                 catch (Exception ex) when (!strict && ex is not OperationCanceledException)
                 {
                     // Non-strict: skip unreadable or rejected files.
+                    unreadable?.Add(file.FullName);
                 }
             }
 
@@ -84,11 +88,12 @@ public static class CompilationFolderImporter
                     var child = target.AddDirectory(subDir.Name);
                     child.LastWriteTimeUtc = subDir.LastWriteTimeUtc;
                     child.Attributes = subDir.Attributes | FileAttributes.Directory;
-                    ImportCore(child, subDir.FullName, strict, skipFile, activeAncestors, depth + 1);
+                    ImportCore(child, subDir.FullName, strict, skipFile, unreadable, activeAncestors, depth + 1);
                 }
                 catch (Exception ex) when (!strict && ex is not OperationCanceledException)
                 {
                     // Non-strict: skip unreadable folders.
+                    unreadable?.Add(subDir.FullName);
                 }
             }
         }

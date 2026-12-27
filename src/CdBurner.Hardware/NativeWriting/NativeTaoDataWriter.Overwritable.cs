@@ -185,6 +185,12 @@ public sealed partial class NativeTaoDataWriter
                 }
             }
         }
+        if (kind == OverwritableKind.BdRe && formatType == null && formats is { State: FormattedCapacityState.Formatted, Blocks: > 0 })
+        {
+            // No format runs on this disc, so only its current size counts. The list may offer more (a format with
+            // smaller spare areas), and an image let through on that figure would fail at the end of the disc.
+            capacity = formats.Blocks;
+        }
         if (formatCapacity is long chosen)
         {
             // The format about to run decides the size (30h and 31h offer different block counts than 00h).

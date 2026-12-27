@@ -27,6 +27,21 @@ public class DiscHealthScannerTests
     }
 
     [Fact]
+    public void TheStretchBetweenTwoDataSessions_IsNotCountedAsDamage()
+    {
+        static byte[] Data(int sectors, int seed) { var b = new byte[sectors * 2048]; new Random(seed).NextBytes(b); return b; }
+        var drive = new VirtualMmcDrive();
+        drive.LoadDataSessions([(0, Data(400, 1)), (11_800, Data(300, 2))], nextSessionAddress: null);
+
+        var report = new DiscHealthScanner(drive).Scan();
+
+        Assert.Equal([(1, 0, 400), (2, 11_800, 300)], report.Tracks.Select(t => (t.TrackNumber, t.StartLba, t.Sectors)));
+        Assert.Equal(0, report.UnreadableSectors);
+        Assert.Equal(700, report.TotalSectors);
+        Assert.Equal(DiscHealthVerdict.ReadsCleanly, report.Verdict);
+    }
+
+    [Fact]
     public void AGoodDisc_ReadsCleanly()
     {
         var drive = BurnedDisc();

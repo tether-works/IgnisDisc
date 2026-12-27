@@ -6,8 +6,8 @@ using CdBurner.Hardware.Interop;
 namespace CdBurner.Hardware.Audio;
 
 /// <summary>
-/// Writes title, artist, album and track number into an .m4a file through Windows' own property handler (the
-/// same store File Explorer's Details pane edits). The handler has no property for ReplayGain, ISRC or cover art,
+/// Writes title, artist, album, album artist and track number into an .m4a file through Windows' own property handler (the
+/// same store File Explorer's Details pane edits). The handler has no property for ReplayGain, ISRC, disc number or cover art,
 /// so those are not written to AAC files and the caller is told.
 /// </summary>
 internal static class ShellAudioTagWriter
@@ -18,6 +18,7 @@ internal static class ShellAudioTagWriter
     private static readonly PropertyKey Title = new(SummaryInformation, 2);       // PKEY_Title
     private static readonly PropertyKey Artist = new(MusicProperties, 2);         // PKEY_Music_Artist (multi-valued)
     private static readonly PropertyKey Album = new(MusicProperties, 4);          // PKEY_Music_AlbumTitle
+    private static readonly PropertyKey AlbumArtist = new(MusicProperties, 13);   // PKEY_Music_AlbumArtist
     private static readonly PropertyKey TrackNumber = new(MusicProperties, 7);    // PKEY_Music_TrackNumber
 
     private const int GpsReadWrite = 0x2;
@@ -45,6 +46,7 @@ internal static class ShellAudioTagWriter
             SetString(store, Title, tags.Title, vector: false);
             SetString(store, Artist, tags.Artist, vector: true);
             SetString(store, Album, tags.Album, vector: false);
+            SetString(store, AlbumArtist, tags.AlbumArtist, vector: false);
             if (tags.TrackNumber > 0)
             {
                 var key = TrackNumber;
@@ -54,8 +56,8 @@ internal static class ShellAudioTagWriter
 
             Check(store.Commit(), "saving tags");
 
-            bool dropped = !string.IsNullOrWhiteSpace(tags.ReplayGainTrackGain) || !string.IsNullOrWhiteSpace(tags.Isrc);
-            return dropped ? "AAC files carry title, artist, album and track number only (no ReplayGain or ISRC)." : null;
+            bool dropped = !string.IsNullOrWhiteSpace(tags.ReplayGainTrackGain) || !string.IsNullOrWhiteSpace(tags.Isrc) || tags.DiscNumber > 0;
+            return dropped ? "AAC files carry title, artist, album, album artist and track number only (no ReplayGain, ISRC or disc number)." : null;
         }
         catch (COMException ex)
         {

@@ -2500,6 +2500,16 @@ public static partial class CliCommandRunner
             var options = new AudioRipOptions
             {
                 OverwriteExisting = cmd.HasFlag("overwrite"),
+                FindExistingOutput = ripMode == AudioRipMode.ImageCue ? null : (cdText, tracks) => AudioLibraryExporter.FindExistingDestination(
+                    exportCheck with
+                    {
+                        Album = new AudioAlbumInfo(cdText?.AlbumPerformer ?? string.Empty, cdText?.AlbumTitle ?? string.Empty,
+                        chosenRelease == null ? null : MusicBrainzReleaseChoice.Year(chosenRelease))
+                    {
+                        DiscNumber = chosenRelease?.DiscNumber ?? 1,
+                        DiscTotal = chosenRelease?.DiscTotal ?? 1
+                    }
+                    }, tracks, outputFolder),
                 ContinueOnUnreadableSector = cmd.HasFlag("continue-on-error"),
                 RepairableUnreadableSectors = repairFromCtdb && requestedTracks == null && !applyDeEmphasis
                     ? ctdbCheck!.RepairableUnreadableSectors
@@ -2700,7 +2710,11 @@ public static partial class CliCommandRunner
             chosenRelease == null ? null : MusicBrainzReleaseChoice.Year(chosenRelease),
             chosenRelease?.ReleaseId,
             coverBytes,
-            coverMime);
+            coverMime)
+        {
+            DiscNumber = chosenRelease?.DiscNumber ?? 1,
+            DiscTotal = chosenRelease?.DiscTotal ?? 1
+        };
         var exportOptions = exportCheck with { Album = album };
 
         AudioExportResult exported;
@@ -4463,8 +4477,13 @@ public static partial class CliCommandRunner
 
     private static void PopulateDirectoryFromDisk(CompilationDirectory target, string sourceDiskDir, bool skipDvdIgnoredFiles = false)
     {
+        var unreadable = new List<string>();
         CompilationFolderImporter.Import(target, sourceDiskDir, strict: false,
-            skipDvdIgnoredFiles ? DvdInputNormalizer.IsIgnoredUselessFile : null);
+            skipDvdIgnoredFiles ? DvdInputNormalizer.IsIgnoredUselessFile : null, unreadable);
+        foreach (string path in unreadable)
+        {
+            Console.Error.WriteLine($"Warning: could not be read and is left out: {path}");
+        }
     }
 
     private static string FormatBytes(long bytes)

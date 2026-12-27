@@ -359,6 +359,8 @@ public sealed class AudioRipOptionsViewModelTests : IDisposable
             .SelectMany(t => WavFileCodec.DecodeToRedBookPcm(t.FilePath)).ToArray());
         Assert.Equal(baseline.CtdbDiscCrc, rip.CtdbDiscCrc);
         Assert.Contains(server.Requests, u => u.Host == "p.cuetools.net");
+        // The repair has let go of the WAV files, so a rip to another format can remove them.
+        Assert.All(rip.TrackInfos, t => new FileStream(t.FilePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None).Dispose());
     }
 
     [Fact]

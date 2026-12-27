@@ -87,12 +87,12 @@
   <data name="UiSettingsOnlineServicesUpdates" xml:space="preserve"><value>🌐 在线服务与更新</value></data>
   <data name="UiSettingsLookUpAudioCDAlbumTrack" xml:space="preserve"><value>默认从 MusicBrainz 查询音频 CD 的专辑和曲目名称</value></data>
   <data name="UiSettingsLookUpAudioCDAlbumAnd" xml:space="preserve"><value>默认从 MusicBrainz 查询音频 CD 的专辑和曲目名称</value></data>
-  <data name="UiSettingsSendsOnlyTheDiscSTable" xml:space="preserve"><value>仅将光盘目录的 DiscID 发送到 musicbrainz.org；绝不发送音频或个人数据。</value></data>
+  <data name="UiSettingsSendsOnlyTheDiscSTable" xml:space="preserve"><value>将根据光盘目录计算出的 ID 发送到 musicbrainz.org；如果找到对应的发行版本，会将其 ID 发送到 coverartarchive.org 以获取封面。绝不发送音频或个人数据。</value></data>
   <data name="UiSettingsVerifyRippedAudioCDTracksAgainst" xml:space="preserve"><value>默认使用 AccurateRip 校验抓取的音频 CD 曲目</value></data>
-  <data name="UiSettingsChecksExtractedTrackCRCsAgainstThe" xml:space="preserve"><value>将抓取曲目的 CRC 与 AccurateRip 压盘数据库进行比对。</value></data>
+  <data name="UiSettingsChecksExtractedTrackCRCsAgainstThe" xml:space="preserve"><value>使用根据光盘目录计算出的 ID 从 accuraterip.com 下载对应的校验和，然后在本机与抓取的曲目进行比对。</value></data>
   <data name="UiSettingsVerifyRippedAudioCDTracksAgainst2" xml:space="preserve"><value>默认使用 CUETools 数据库（CTDB）校验并修复抓取的音频 CD</value></data>
   <data name="UiSettingsVerifyRippedAudioCDTracksAgainst3" xml:space="preserve"><value>默认使用 CUETools 数据库校验并修复抓取的音频 CD</value></data>
-  <data name="UiSettingsOptInSendsTheDiscS" xml:space="preserve"><value>将光盘目录发送到 db.cuetools.net，以校验抓取的曲目和光盘 CRC。若抓取结果不一致，将使用数据库的修复数据进行修复，并通过 AccurateRip 确认。</value></data>
+  <data name="UiSettingsOptInSendsTheDiscS" xml:space="preserve"><value>将光盘目录发送到 db.cuetools.net，以校验抓取的曲目和光盘 CRC。若抓取结果不一致，将使用数据库的修复数据进行修复，并通过 AccurateRip 确认。即使关闭了 AccurateRip 校验，此确认步骤也会查询 accuraterip.com。</value></data>
   <data name="UiSettingsAccurateRipDriveOffsets" xml:space="preserve"><value>AccurateRip 驱动器偏移：</value></data>
   <data name="UiSettingsRefreshOffsetDatabase" xml:space="preserve"><value>刷新偏移数据库</value></data>
   <data name="UiSettingsDownloadOrRefreshAccurateRipSDriveOffsets" xml:space="preserve"><value>在本地应用数据中下载或刷新 AccurateRip 的 DriveOffsets.bin 缓存（每 30 天自动刷新）</value></data>

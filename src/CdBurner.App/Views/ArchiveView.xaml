@@ -444,12 +444,32 @@
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
 
-                        <TextBlock Grid.Column="0"
-                                   Text="{Binding VerificationSummary}"
-                                   FontWeight="SemiBold"
-                                   Foreground="{DynamicResource TextPrimaryBrush}"
-                                   VerticalAlignment="Center"
-                                   TextWrapping="Wrap" />
+                        <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding VerificationSummary}"
+                                       FontWeight="SemiBold"
+                                       AutomationProperties.LiveSetting="Polite"
+                                       TextWrapping="Wrap">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding VerificationOutcome}" Value="Intact">
+                                                <Setter Property="Foreground" Value="{DynamicResource CapacitySafeBrush}" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding VerificationOutcome}" Value="NotVerified">
+                                                <Setter Property="Foreground" Value="{DynamicResource CapacityWarningBrush}" />
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding VerificationOutcome}" Value="Problems">
+                                                <Setter Property="Foreground" Value="{DynamicResource CapacityOverburnBrush}" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                            <TextBlock Text="{Binding VerificationDetail}"
+                                       Foreground="{DynamicResource TextSecondaryBrush}"
+                                       TextWrapping="Wrap" />
+                        </StackPanel>
 
                         <Button Grid.Column="1"
                                 Content="🛠 Repair"

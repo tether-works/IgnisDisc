@@ -168,6 +168,11 @@ public sealed partial class NativeTaoDataWriter
         byte type = request.BdFormat == BdFormatMode.SpareAreas ? NativeWriteCommands.FormatTypeBdRSpareAreas : NativeWriteCommands.FormatTypeDefault;
         var offer = formats.Formats.Where(f => f.FormatType == type && f.Blocks > 0).OrderByDescending(f => f.Blocks).FirstOrDefault()
             ?? throw Stop($"The drive offers no format type {type:X2}h for this BD-R.");
+        if (AlignToBdCluster(state.ImageSectors) > offer.Blocks)
+        {
+            // Formatting a BD-R cannot be undone, so an image that will not fit stops here.
+            throw Stop($"The image ({state.ImageSectors:N0} sectors) does not fit on this disc once it is formatted ({offer.Blocks:N0} sectors).");
+        }
         uint blocks = (uint)Math.Min(uint.MaxValue, offer.Blocks);
         uint typeParameter = type == NativeWriteCommands.FormatTypeBdRSpareAreas ? (uint)offer.TypeParameter : 0x000800;
         Check(ct, state);

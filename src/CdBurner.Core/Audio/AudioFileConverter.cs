@@ -165,7 +165,7 @@ public static class AudioFileConverter
             args.AddRange(["-map", "0:v:0?", "-c:v", "copy", "-disposition:v", "attached_pic"]);
         }
 
-        args.AddRange(["-map_metadata", "0"]);
+        args.AddRange(["-map_metadata", TagSource(inputPath)]);
         switch (target.Format)
         {
             case AudioRipFormat.Flac:
@@ -477,11 +477,15 @@ public static class AudioFileConverter
         }
     }
 
+    /// <summary>Where ffmpeg finds a file's tags: Ogg and Opus keep them on the audio stream, every other format on the file.</summary>
+    private static string TagSource(string inputPath) =>
+        Path.GetExtension(inputPath).ToLowerInvariant() is ".ogg" or ".opus" ? "0:s:a:0" : "0";
+
     /// <summary>Reads a file's tags with <c>ffmpeg -f ffmetadata</c>; keys are lower-cased. A file ffmpeg cannot read gives no tags.</summary>
     private static async Task<IReadOnlyDictionary<string, string>> ReadTagsAsync(string ffmpegPath, string inputPath, CancellationToken cancellationToken)
     {
         var (exitCode, stdout, _) = await FfmpegProcess.CaptureAsync(
-            ffmpegPath, ["-hide_banner", "-nostdin", "-i", inputPath, "-f", "ffmetadata", "-"], cancellationToken).ConfigureAwait(false);
+            ffmpegPath, ["-hide_banner", "-nostdin", "-i", inputPath, "-map_metadata", TagSource(inputPath), "-f", "ffmetadata", "-"], cancellationToken).ConfigureAwait(false);
         return exitCode == 0 ? ParseFfMetadata(stdout) : new Dictionary<string, string>();
     }
 

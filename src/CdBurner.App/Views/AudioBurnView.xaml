@@ -1284,7 +1284,7 @@
                                           IsChecked="{Binding LookupMetadata}"
                                           Foreground="{DynamicResource TextPrimaryBrush}"
                                           Margin="0,2,20,2"
-                                          ToolTip="Fetch album and track titles from musicbrainz.org before ripping." />
+                                          ToolTip="Fetch album and track titles from musicbrainz.org before ripping. Sends an ID computed from the disc's table of contents; never audio or personal data." />
                                 <Button Content="Look up editions"
                                         AutomationProperties.Name="Look up editions"
                                         Command="{Binding LookUpReleasesCommand}"
@@ -1296,13 +1296,13 @@
                                           IsChecked="{Binding VerifyAccurateRip}"
                                           Foreground="{DynamicResource TextPrimaryBrush}"
                                           Margin="0,2,20,2"
-                                          ToolTip="Cross-reference extracted track checksums with the online AccurateRip database." />
+                                          ToolTip="Compare the ripped tracks with the AccurateRip database. IDs computed from the disc's table of contents are used to download the matching checksums from accuraterip.com; the comparison runs on this PC." />
                                 <CheckBox Content="Check and repair with CTDB"
                                           AutomationProperties.Name="Check and repair with CTDB"
                                           IsChecked="{Binding VerifyCtdb}"
                                           Foreground="{DynamicResource TextPrimaryBrush}"
                                           Margin="0,2,20,2"
-                                          ToolTip="Checks the ripped tracks against the online CUETools Database (sends the disc's table of contents to db.cuetools.net). If the rip differs, IgnisDisc downloads the entry's repair data and keeps the fix only when AccurateRip confirms it." />
+                                          ToolTip="Checks the ripped tracks against the online CUETools Database (sends the disc's table of contents to db.cuetools.net). If the rip differs, IgnisDisc downloads the entry's repair data and keeps the fix only when AccurateRip confirms it, which looks the disc up at accuraterip.com even when that check is off." />
                                 <CheckBox Content="Continue past unreadable sectors"
                                           AutomationProperties.Name="Continue past unreadable sectors"
                                           IsChecked="{Binding ContinueOnUnreadable}"

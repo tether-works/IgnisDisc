@@ -413,10 +413,11 @@ unsigned until certificate provisioning completes).
 - **Committers, reviewers, and approvers:** [tether-works](https://github.com/tether-works) maintainers. External pull
   requests require maintainer review before merge, and release builds are produced exclusively from tagged commits by
   `.github/workflows/release.yml` on GitHub-hosted runners.
-- **Privacy policy:** This program will not transfer any information to other networked systems unless specifically
-  requested by the user or the person installing or operating it. See [SECURITY.md](SECURITY.md) for full details on
-  optional MusicBrainz, AccurateRip, CUETools Database (CTDB), and release update checks, and the optional tool downloads (FFmpeg, par2, subtitle tool)
-  you start yourself.
+- **Privacy policy:** No telemetry, and nothing is sent while the program is idle. Ripping an audio CD in the app looks
+  the disc up in MusicBrainz, AccurateRip and the CUETools Database (CTDB) by default; each lookup can be switched off
+  in the rip options or in Settings. Upgrading from a version before 1.20 switches the CTDB check on once. Update checks
+  and tool downloads (FFmpeg, par2, subtitle tool) happen only when you ask for them. [SECURITY.md](SECURITY.md) lists
+  every address contacted and what is sent.
 
 ---
 

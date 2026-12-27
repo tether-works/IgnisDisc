@@ -222,7 +222,7 @@ public class CompilationDirectory : CompilationNode
     private readonly List<CompilationNode> _children = new();
 
     /// <summary>
-    /// Read-only snapshot of all child files and subdirectories.
+    /// The child files and subdirectories. This is the live list: copy it before moving or removing children in a loop.
     /// </summary>
     public IReadOnlyList<CompilationNode> Children => _children;
 
@@ -392,6 +392,67 @@ public class CompilationDirectory : CompilationNode
         _children.Add(directory);
         return directory;
     }
+
+    /// <summary>
+    /// Moves everything in <paramref name="source"/> into this directory. Folders with the same name are merged, all
+    /// the way down. When a different item already has a name, <see cref="DuplicateFilePolicy.Skip"/> keeps the item
+    /// that is here and <see cref="DuplicateFilePolicy.RenameWithNumberSuffix"/> keeps both; the same file added
+    /// again (same path on disk) just takes the place of the first.
+    /// </summary>
+    /// <returns>One entry per name conflict: the path the item would have had, and the name it got (null when left out).</returns>
+    public IReadOnlyList<(string Path, string? NewName)> MergeFrom(CompilationDirectory source, DuplicateFilePolicy policy)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        if (policy is not (DuplicateFilePolicy.Skip or DuplicateFilePolicy.RenameWithNumberSuffix))
+        {
+            throw new ArgumentOutOfRangeException(nameof(policy), policy, "Merging keeps the existing item or both.");
+        }
+
+        var conflicts = new List<(string, string?)>();
+        MergeCore(source, policy, conflicts);
+        return conflicts;
+    }
+
+    private void MergeCore(CompilationDirectory source, DuplicateFilePolicy policy, List<(string, string?)> conflicts)
+    {
+        foreach (var child in source._children.ToList())
+        {
+            var existing = _children.FirstOrDefault(c => string.Equals(c.Name, child.Name, StringComparison.OrdinalIgnoreCase));
+            if (existing is CompilationDirectory here && child is CompilationDirectory incoming)
+            {
+                here.MergeCore(incoming, policy, conflicts);
+                continue;
+            }
+
+            if (existing != null && policy == DuplicateFilePolicy.RenameWithNumberSuffix &&
+                existing is CompilationFile a && child is CompilationFile b && IsSameSource(a, b))
+            {
+                AddFile(b, DuplicateFilePolicy.Overwrite);
+                continue;
+            }
+
+            if (existing != null)
+            {
+                string path = $"{VirtualPath.TrimEnd('/')}/{child.Name}";
+                if (policy == DuplicateFilePolicy.Skip)
+                {
+                    conflicts.Add((path, null));
+                    continue;
+                }
+
+                child.Name = GenerateUniqueFileName(child.Name);
+                conflicts.Add((path, child.Name));
+            }
+
+            source.RemoveChild(child);
+            child.Parent = this;
+            _children.Add(child);
+        }
+    }
+
+    private static bool IsSameSource(CompilationFile a, CompilationFile b) =>
+        a.SourceFilePath.Length > 0 && a.ImportedStartLba == null && b.ImportedStartLba == null &&
+        string.Equals(a.SourceFilePath, b.SourceFilePath, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Removes a child node from this directory.

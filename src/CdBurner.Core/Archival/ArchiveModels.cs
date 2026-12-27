@@ -140,6 +140,12 @@ public sealed record ArchiveVerificationResult(
     int? DiscCount)
 {
     /// <summary>
+    /// The files in <see cref="Corrupt"/> that could not be read, so their content was never compared. The other
+    /// entries were read and differ from their checksum, or are damaged file lists.
+    /// </summary>
+    public IReadOnlyList<string> Unreadable { get; init; } = [];
+
+    /// <summary>
     /// Gets a value indicating whether all files were intact (none missing and none corrupt).
     /// </summary>
     public bool IsIntact => Missing.Count == 0 && Corrupt.Count == 0;

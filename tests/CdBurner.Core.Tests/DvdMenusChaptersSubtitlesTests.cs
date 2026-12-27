@@ -17,6 +17,47 @@ public sealed class DvdMenusChaptersSubtitlesTests
     private static int U16(byte[] b, int at) => BinaryPrimitives.ReadUInt16BigEndian(b.AsSpan(at));
 
     [Fact]
+    public void Srt_CuesThatStartTogether_AreShownTogether()
+    {
+        const string srt = "1\r\n00:00:01,000 --> 00:00:03,000\r\nSIGN: Exit\r\n\r\n2\r\n00:00:01,000 --> 00:00:04,000\r\nThis way!\r\n";
+
+        var cue = Assert.Single(DvdSubtitleWriter.ParseSrt(srt));
+
+        Assert.Equal(new[] { "SIGN: Exit", "This way!" }, cue.Lines);
+        Assert.Equal(TimeSpan.FromSeconds(4), cue.End);
+    }
+
+    [Theory]
+    [InlineData(1252)]  // curly quotes and a dash are 0x93, 0x94 and 0x96 there, control codes in Latin-1
+    [InlineData(1200)]  // UTF-16, little endian, with its byte order mark
+    [InlineData(65001)]
+    public void Srt_IsReadInTheEncodingItWasSavedIn(int codePage)
+    {
+        System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
+        const string text = "\u201CNo\u201D \u2013 caf\u00E9";
+        var encoding = System.Text.Encoding.GetEncoding(codePage);
+        string path = Path.Combine(Path.GetTempPath(), "ignis-srt-" + Guid.NewGuid().ToString("N") + ".srt");
+        try
+        {
+            File.WriteAllBytes(path, [.. encoding.GetPreamble(), .. encoding.GetBytes("1\r\n00:00:01,000 --> 00:00:03,000\r\n" + text + "\r\n")]);
+            Assert.Equal(new[] { text }, Assert.Single(DvdSubtitleWriter.ReadSrt(path)).Lines);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void ALowBitrateCeiling_IsKept_WhenTheVideoIsFitted()
+    {
+        // The usual headroom over the fitted bitrate would pass the ceiling here; that used to throw.
+        var options = new DvdAuthoringOptions { VideoBitrateKbps = 3000, MaxVideoBitrateKbps = 3000 };
+
+        var plan = DvdVideoAuthoringService.PlanVideoBitrate([3.1 * 3600], options);
+
+        Assert.InRange(plan.VideoKbps, 2501, 2999);
+        Assert.Equal(3000, plan.MaxVideoKbps);
+    }
+
+    [Fact]
     public void Srt_IsParsed_TagsDropped_AndOrderedByStart()
     {
         const string srt = "2\r\n00:00:05,500 --> 00:00:07,000\r\n<i>Second</i>\r\n\r\n1\r\n00:00:01,000 --> 00:00:03,250\r\nFirst line\r\n{\\an8}two\r\n\r\n3\r\n00:00:09,000 --> 00:00:08,000\r\nbackwards\r\n";

@@ -87,12 +87,12 @@
   <data name="UiSettingsOnlineServicesUpdates" xml:space="preserve"><value>🌐 オンラインサービスと更新</value></data>
   <data name="UiSettingsLookUpAudioCDAlbumTrack" xml:space="preserve"><value>オーディオCDのアルバム名・トラック名を既定でMusicBrainzから検索する</value></data>
   <data name="UiSettingsLookUpAudioCDAlbumAnd" xml:space="preserve"><value>オーディオCDのアルバム名・トラック名を既定でMusicBrainzから検索する</value></data>
-  <data name="UiSettingsSendsOnlyTheDiscSTable" xml:space="preserve"><value>ディスクの目次のDiscIDのみをmusicbrainz.orgに送信します。音声や個人情報は一切送信しません。</value></data>
+  <data name="UiSettingsSendsOnlyTheDiscSTable" xml:space="preserve"><value>ディスクの目次から計算したIDをmusicbrainz.orgに送信します。リリースが見つかると、ジャケット画像を取得するためにそのIDをcoverartarchive.orgに送信します。音声や個人情報は一切送信しません。</value></data>
   <data name="UiSettingsVerifyRippedAudioCDTracksAgainst" xml:space="preserve"><value>リッピングしたオーディオCDのトラックを既定でAccurateRipと照合する</value></data>
-  <data name="UiSettingsChecksExtractedTrackCRCsAgainstThe" xml:space="preserve"><value>抽出したトラックのCRCをAccurateRipのプレス盤データベースと照合します。</value></data>
+  <data name="UiSettingsChecksExtractedTrackCRCsAgainstThe" xml:space="preserve"><value>ディスクの目次から計算したIDを使ってaccuraterip.comから該当するチェックサムをダウンロードし、このPC上でリップしたトラックと照合します。</value></data>
   <data name="UiSettingsVerifyRippedAudioCDTracksAgainst2" xml:space="preserve"><value>リッピングしたオーディオCDを既定でCUETools Database（CTDB）と照合して修復する</value></data>
   <data name="UiSettingsVerifyRippedAudioCDTracksAgainst3" xml:space="preserve"><value>リッピングしたオーディオCDを既定でCUETools Databaseと照合して修復する</value></data>
-  <data name="UiSettingsOptInSendsTheDiscS" xml:space="preserve"><value>ディスクの目次をdb.cuetools.netに送信し、抽出したトラックとディスクのCRCを検証します。差異のあるリップはデータベースの修復データで修復され、AccurateRipで確認されます。</value></data>
+  <data name="UiSettingsOptInSendsTheDiscS" xml:space="preserve"><value>ディスクの目次をdb.cuetools.netに送信し、抽出したトラックとディスクのCRCを検証します。差異のあるリップはデータベースの修復データで修復され、AccurateRipで確認されます。この確認では、AccurateRipの照合がオフでもaccuraterip.comに問い合わせます。</value></data>
   <data name="UiSettingsAccurateRipDriveOffsets" xml:space="preserve"><value>AccurateRipのドライブオフセット:</value></data>
   <data name="UiSettingsRefreshOffsetDatabase" xml:space="preserve"><value>オフセットデータベースを更新</value></data>
   <data name="UiSettingsDownloadOrRefreshAccurateRipSDriveOffsets" xml:space="preserve"><value>AccurateRipのDriveOffsets.binキャッシュをローカルのアプリデータにダウンロードまたは更新します（30日ごとに自動更新されます）</value></data>

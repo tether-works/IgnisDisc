@@ -2430,7 +2430,7 @@ public sealed class VirtualMmcDrive : IScsiTransport
             return CopyOut(r, data);
         }
 
-        if (format == 0x02 && RecordedCueSheet != null)
+        if (format == 0x02 && (RecordedCueSheet != null || _dataSessions.Count > 0))
         {
             return CopyOut(BuildFullToc(), data);
         }
@@ -2463,26 +2463,29 @@ public sealed class VirtualMmcDrive : IScsiTransport
         // With data sessions after it (CD-Extra), the Session-at-Once session holds only the first tracks.
         var sessionOne = _dataSessions.Count > 0 ? _recordedTracks.Take(_audioSessionTracks).ToList() : _recordedTracks;
         int sessionOneLeadOut = _dataSessions.Count > 0 ? _audioSessionLeadOutLba : RecordedLeadOutLba;
-        byte firstControl = (byte)(DropsControlBits ? 0 : sessionOne[0].CueControl >> 4);
-        byte lastControl = (byte)(DropsControlBits ? 0 : sessionOne[^1].CueControl >> 4);
-
         static byte[] Entry(byte session, byte adrControl, byte point, Msf time, byte zero, Msf p) =>
             [session, adrControl, 0, point, time.Minute, time.Second, time.Frame, zero, p.Minute, p.Second, p.Frame];
 
-        entries.Add(Entry(1, (byte)(0x10 | firstControl), 0xA0, default, 0, new Msf(sessionOne[0].TrackNumber, _recordedSessionFormat, 0)));
-        entries.Add(Entry(1, (byte)(0x10 | lastControl), 0xA1, default, 0, new Msf(sessionOne[^1].TrackNumber, 0, 0)));
-        entries.Add(Entry(1, (byte)(0x10 | lastControl), 0xA2, default, 0, Msf.FromLba(sessionOneLeadOut)));
-        foreach (var t in sessionOne)
+        // A disc written as data from the start has no audio session before its data sessions.
+        if (sessionOne.Count > 0)
         {
-            byte control = (byte)(DropsControlBits ? 0 : t.CueControl >> 4);
-            entries.Add(Entry(1, (byte)(0x10 | control), t.TrackNumber, default, 0, Msf.FromLba(t.Index01Lba)));
-        }
-        int? afterSessionOne = _dataSessions.Count > 0 ? _dataSessions[0].TrackStartLba : DiscStatus == 1 ? NextSessionAddress : null;
-        if (afterSessionOne is int next)
-        {
-            const byte modeFivePointers = 2; // B0h and C0h
-            entries.Add(Entry(1, (byte)(0x50 | firstControl), 0xB0, Msf.FromLba(next - 150), modeFivePointers, LastLeadOutStart));
-            entries.Add(Entry(1, (byte)(0x50 | firstControl), 0xC0, default, 0, LeadInStart));
+            byte firstControl = (byte)(DropsControlBits ? 0 : sessionOne[0].CueControl >> 4);
+            byte lastControl = (byte)(DropsControlBits ? 0 : sessionOne[^1].CueControl >> 4);
+            entries.Add(Entry(1, (byte)(0x10 | firstControl), 0xA0, default, 0, new Msf(sessionOne[0].TrackNumber, _recordedSessionFormat, 0)));
+            entries.Add(Entry(1, (byte)(0x10 | lastControl), 0xA1, default, 0, new Msf(sessionOne[^1].TrackNumber, 0, 0)));
+            entries.Add(Entry(1, (byte)(0x10 | lastControl), 0xA2, default, 0, Msf.FromLba(sessionOneLeadOut)));
+            foreach (var t in sessionOne)
+            {
+                byte control = (byte)(DropsControlBits ? 0 : t.CueControl >> 4);
+                entries.Add(Entry(1, (byte)(0x10 | control), t.TrackNumber, default, 0, Msf.FromLba(t.Index01Lba)));
+            }
+            int? afterSessionOne = _dataSessions.Count > 0 ? _dataSessions[0].TrackStartLba : DiscStatus == 1 ? NextSessionAddress : null;
+            if (afterSessionOne is int next)
+            {
+                const byte modeFivePointers = 2; // B0h and C0h
+                entries.Add(Entry(1, (byte)(0x50 | firstControl), 0xB0, Msf.FromLba(next - 150), modeFivePointers, LastLeadOutStart));
+                entries.Add(Entry(1, (byte)(0x50 | firstControl), 0xC0, default, 0, LeadInStart));
+            }
         }
 
         // Each later session's lead-in (Orange Book Part II; MMC-3 Table 237): A0h with the session format of that
@@ -2491,7 +2494,7 @@ public sealed class VirtualMmcDrive : IScsiTransport
         for (int k = 0; k < _dataSessions.Count; k++)
         {
             var d = _dataSessions[k];
-            byte session = (byte)(2 + k);
+            byte session = (byte)(SessionsBeforeData + k + 1);
             byte track = (byte)(_audioSessionTracks + k + 1);
             byte control = (byte)(DropsControlBits ? 0 : 0x04);
             entries.Add(Entry(session, (byte)(0x10 | control), 0xA0, default, 0, new Msf(track, d.SessionFormat, 0)));
@@ -2508,7 +2511,7 @@ public sealed class VirtualMmcDrive : IScsiTransport
         byte[] r = new byte[4 + 11 * entries.Count];
         BinaryPrimitives.WriteUInt16BigEndian(r, (ushort)(r.Length - 2));
         r[2] = 1; // first complete session
-        r[3] = (byte)(1 + _dataSessions.Count); // last complete session
+        r[3] = (byte)Math.Max(1, SessionsBeforeData + _dataSessions.Count); // last complete session
         for (int i = 0; i < entries.Count; i++)
         {
             entries[i].CopyTo(r, 4 + 11 * i);

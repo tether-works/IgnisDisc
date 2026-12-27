@@ -5065,6 +5065,16 @@ public class AudioBurnViewModel : ObservableObject, IDisposable
                     GenerateCueSheet = true,
                     CueSheetFileName = "album.cue",
                     OverwriteExisting = OverwriteExistingFiles,
+                    FindExistingOutput = IsImageCueMode ? null : (cdText, tracks) => AudioLibraryExporter.FindExistingDestination(
+                        exportCheck with
+                        {
+                            Album = new AudioAlbumInfo(cdText?.AlbumPerformer ?? string.Empty, cdText?.AlbumTitle ?? string.Empty,
+                        chosenRelease == null ? null : MusicBrainzReleaseChoice.Year(chosenRelease))
+                    {
+                        DiscNumber = chosenRelease?.DiscNumber ?? 1,
+                        DiscTotal = chosenRelease?.DiscTotal ?? 1
+                    }
+                        }, tracks, targetFolder),
                     ContinueOnUnreadableSector = ContinueOnUnreadable,
                     MetadataOverride = metadataOverride,
                     ExplicitReadOffsetSamples = _explicitReadOffsetOverride,
@@ -5271,7 +5281,11 @@ public class AudioBurnViewModel : ObservableObject, IDisposable
                     chosenRelease == null ? null : MusicBrainzReleaseChoice.Year(chosenRelease),
                     chosenRelease?.ReleaseId,
                     coverBytes,
-                    coverMime);
+                    coverMime)
+                {
+                    DiscNumber = chosenRelease?.DiscNumber ?? 1,
+                    DiscTotal = chosenRelease?.DiscTotal ?? 1
+                };
                 try
                 {
                     exported = IsImageCueMode

@@ -435,6 +435,9 @@ public class DataBurnViewModel : ObservableObject
             if (SetProperty(ref _isBusy, value))
             {
                 CancelBurnCommand?.RaiseCanExecuteChanged();
+                ExportIsoCommand?.RaiseCanExecuteChanged();
+                StartDataBurnCommand?.RaiseCanExecuteChanged();
+                ImportPreviousSessionCommand?.RaiseCanExecuteChanged();
             }
         }
     }
@@ -518,7 +521,7 @@ public class DataBurnViewModel : ObservableObject
         BrowseBiosBootImageCommand = new RelayCommand(ExecuteBrowseBiosBootImage);
         BrowseUefiBootImageCommand = new RelayCommand(ExecuteBrowseUefiBootImage);
         BrowseFillPictureCommand = new RelayCommand(ExecuteBrowseFillPicture);
-        ImportPreviousSessionCommand = new AsyncRelayCommand(async param => await ImportPreviousSessionAsync(param));
+        ImportPreviousSessionCommand = new AsyncRelayCommand(async param => await ImportPreviousSessionAsync(param), _ => !IsBusy);
         ExportIsoCommand = new AsyncRelayCommand(async param =>
         {
             string? path = param as string;
@@ -537,8 +540,8 @@ public class DataBurnViewModel : ObservableObject
                 path = dlg.FileName;
             }
             await ExportIsoAsync(path);
-        });
-        StartDataBurnCommand = new AsyncRelayCommand(async param => await StartDataBurnAsync(param));
+        }, _ => !IsBusy);
+        StartDataBurnCommand = new AsyncRelayCommand(async param => await StartDataBurnAsync(param), _ => !IsBusy);
         CancelBurnCommand = new RelayCommand(_ => CancelActiveBurn(), _ => IsBusy);
 
         RefreshDrives();
@@ -555,21 +558,70 @@ public class DataBurnViewModel : ObservableObject
     {
         ArgumentNullException.ThrowIfNull(filePaths);
 
-        string targetPath = virtualDir ?? CurrentFolderPath;
-        var dir = Compilation.GetOrAddDirectory(targetPath);
+        AddPaths(filePaths.Where(File.Exists), virtualDir);
+    }
 
-        foreach (var path in filePaths)
+    /// <summary>
+    /// Adds files and folders from disk to the active virtual directory. A different file with a name that is already
+    /// taken is added under a numbered name; those and anything that could not be read are named in the status line.
+    /// </summary>
+    public void AddPaths(IEnumerable<string> paths, string? virtualDir = null)
+    {
+        ArgumentNullException.ThrowIfNull(paths);
+
+        var target = Compilation.GetOrAddDirectory(virtualDir ?? CurrentFolderPath);
+        var renamed = new List<(string Path, string? NewName)>();
+        var unreadable = new List<string>();
+        foreach (var path in paths)
         {
-            if (File.Exists(path))
+            // Each item is built apart and moved in when complete, so a folder that fails leaves nothing half-added.
+            var staged = CompilationDirectory.CreateRoot();
+            try
             {
-                var fi = new FileInfo(path);
-                dir.AddFile(new CompilationFile(path, fi.Length));
+                if (Directory.Exists(path))
+                {
+                    var folder = new DirectoryInfo(path);
+                    string name = folder.Parent == null ? folder.Name.TrimEnd(Path.DirectorySeparatorChar, ':') : folder.Name;
+                    var child = staged.AddDirectory(string.IsNullOrWhiteSpace(name) ? "Files" : name);
+                    child.LastWriteTimeUtc = folder.LastWriteTimeUtc;
+                    CompilationFolderImporter.Import(child, folder.FullName, strict: false, unreadable: unreadable);
+                }
+                else if (File.Exists(path))
+                {
+                    var file = new FileInfo(path);
+                    staged.AddFile(new CompilationFile(file.Name, path, file.Length,
+                        lastWriteTimeUtc: file.LastWriteTimeUtc, attributes: file.Attributes));
+                }
             }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                unreadable.Add(path);
+                continue;
+            }
+
+            renamed.AddRange(target.MergeFrom(staged, DuplicateFilePolicy.RenameWithNumberSuffix));
         }
 
         RefreshCurrentItems();
         RecalculateCapacity();
+
+        var notes = new List<string>();
+        if (unreadable.Count > 0)
+        {
+            notes.Add($"{unreadable.Count} item(s) could not be read and were left out: {NameSome(unreadable)}.");
+        }
+        if (renamed.Count > 0)
+        {
+            notes.Add($"{renamed.Count} item(s) had a name that was already taken and were added under a new one: {NameSome(renamed.Select(r => r.NewName!).ToList())}.");
+        }
+        if (notes.Count > 0)
+        {
+            StatusMessage = string.Join(" ", notes);
+        }
     }
+
+    private static string NameSome(IReadOnlyList<string> names) =>
+        string.Join(", ", names.Take(3)) + (names.Count > 3 ? $" and {names.Count - 3} more" : "");
 
     /// <summary>
     /// Adds a single physical file to the active virtual directory.
@@ -624,15 +676,7 @@ public class DataBurnViewModel : ObservableObject
             throw new DirectoryNotFoundException($"Directory not found: {folderPath}");
         }
 
-        var di = new DirectoryInfo(folderPath);
-        string targetPath = virtualDir ?? CurrentFolderPath;
-        var parentDir = Compilation.GetOrAddDirectory(targetPath);
-        var childDir = parentDir.AddDirectory(di.Name);
-
-        PopulateDirectoryFromDisk(childDir, di.FullName);
-
-        RefreshCurrentItems();
-        RecalculateCapacity();
+        AddPaths([folderPath], virtualDir);
     }
 
     /// <summary>
@@ -1125,21 +1169,14 @@ public class DataBurnViewModel : ObservableObject
             var importedDir = await MultiSessionManager.ImportFromRecorderAsync(targetRecorder, _burnEngine, null, cancellationToken);
             if (importedDir != null)
             {
-                foreach (var child in importedDir.Children)
-                {
-                    if (child is CompilationFile file)
-                    {
-                        Compilation.Root.AddFile(file);
-                    }
-                    else if (child is CompilationDirectory dir)
-                    {
-                        Compilation.Root.AddDirectory(dir);
-                    }
-                }
+                // A file added before the import is the newer one, so it stays and replaces the copy on the disc.
+                var replaced = Compilation.Root.MergeFrom(importedDir, DuplicateFilePolicy.Skip);
 
                 RefreshCurrentItems();
                 RecalculateCapacity();
-                StatusMessage = Strings.StatusDataBurnPreviousSessionImportedSuccessfully;
+                StatusMessage = replaced.Count == 0
+                    ? Strings.StatusDataBurnPreviousSessionImportedSuccessfully
+                    : $"{Strings.StatusDataBurnPreviousSessionImportedSuccessfully} Your version was kept for {replaced.Count} item(s) that are also on the disc: {NameSome(replaced.Select(r => r.Path).ToList())}.";
                 return true;
             }
             return false;
@@ -1417,23 +1454,6 @@ public class DataBurnViewModel : ObservableObject
         if (dlg.ShowDialog() == true && !string.IsNullOrWhiteSpace(dlg.FileName))
         {
             UefiBootImagePath = dlg.FileName;
-        }
-    }
-
-    private static void PopulateDirectoryFromDisk(CompilationDirectory targetDir, string diskDir)
-    {
-        var di = new DirectoryInfo(diskDir);
-        if (!di.Exists) return;
-
-        foreach (var file in di.GetFiles())
-        {
-            targetDir.AddFile(new CompilationFile(file.FullName, file.Length));
-        }
-
-        foreach (var sub in di.GetDirectories())
-        {
-            var child = targetDir.AddDirectory(sub.Name);
-            PopulateDirectoryFromDisk(child, sub.FullName);
         }
     }
 

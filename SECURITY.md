@@ -32,13 +32,15 @@ published, compare the SHA-256 checksum above).
 
 ## Privacy policy
 
-IgnisDisc collects no telemetry, analytics, crash reports, or usage data. This program will not transfer any
-information to other networked systems unless specifically requested by the user or the person installing or operating
-it:
+IgnisDisc collects no telemetry, analytics, crash reports, or usage data, and it contacts nothing while it sits idle.
+Ripping an audio CD in the app uses three online lookups that are **on by default**: MusicBrainz (with cover art),
+AccurateRip and the CUETools Database. Each can be switched off, in the rip options or in Settings. Everything else
+below happens only when you ask for it, except the drive list, which is fetched when a CD is ripped or an audio CD is
+burned with direct drive commands. This is everything IgnisDisc sends or downloads:
 
 - **MusicBrainz lookup** (audio CD ripping; *on by default* in the app's rip options, off unless you pass `--lookup`
-  on the command line): the disc's table of contents (track start positions) is sent to `musicbrainz.org` to fetch
-  album and track titles. When a release was found and no cover file was chosen, the release's MusicBrainz ID is
+  on the command line): an ID computed from the disc's table of contents (its DiscID) is sent to
+  `musicbrainz.org` to fetch album and track titles. When a release was found and no cover file was chosen, the release's MusicBrainz ID is
   sent to `coverartarchive.org` (which redirects to `archive.org`) to download its front cover; turn off *Fetch
   cover art* or pass `--no-cover-lookup` to skip it.
 - **AccurateRip check** (audio CD ripping; *on by default* in the app's rip options, off unless you pass
@@ -58,7 +60,9 @@ it:
   CRC-32 entries. No audio or personal data is sent. When the rip differs from the database, IgnisDisc downloads that
   entry's repair data (at most 376 KB, from the `cuetools.net` address the entry names, usually `p.cuetools.net`) and,
   if it found a fix, looks the disc up in AccurateRip as described above to confirm it, even when the AccurateRip check
-  is off. `--no-ctdb-repair` skips both.
+  is off. `--no-ctdb-repair` skips both. Upgrading from a version before 1.20 switches this check on once, even if it was
+  off; when you turn it off after that, it stays off. `--no-verify-ctdb` stops this check only: the drive list above
+  may still be downloaded.
 - **Optional tool downloads** (only when you click *Install FFmpeg (1-Click)* or *Install par2 (1-Click)*): the
   program is downloaded from its project's GitHub releases. The par2cmdline-turbo archive's SHA-256 is pinned in
   IgnisDisc and any other download is refused before it is unpacked. ffmpeg comes from BtbN's rolling `latest` full

@@ -158,6 +158,26 @@ public sealed class ReplayGainAndAlbumSourceTests : IDisposable
     #region FlacEncoder & FlacFileCodec Embedding Tests
 
     [Fact]
+    public void AlbumArtistAndDiscNumber_AreWrittenToEveryFormat_AndLeftOutWhenUnknown()
+    {
+        var tags = new AudioTrackTags("Title", "Guest", "Album", 3, 9) { AlbumArtist = "Various Artists", DiscNumber = 2, DiscTotal = 3 };
+
+        var flac = FlacEncoder.BuildArguments("in.wav", "out.flac", tags);
+        Assert.Contains("ALBUMARTIST=Various Artists", flac);
+        Assert.Contains("DISCNUMBER=2", flac);
+        Assert.Contains("DISCTOTAL=3", flac);
+        var mp3 = FfmpegAudioEncoder.BuildArguments(AudioRipFormat.Mp3, "in.wav", "out.mp3", tags, 320);
+        Assert.Contains("album_artist=Various Artists", mp3);
+        Assert.Contains("disc=2/3", mp3);
+        var opus = FfmpegAudioEncoder.BuildArguments(AudioRipFormat.Opus, "in.wav", "out.opus", tags, 160);
+        Assert.Contains("album_artist=Various Artists", opus);
+        Assert.Contains("DISCNUMBER=2", opus);
+
+        var plain = FlacEncoder.BuildArguments("in.wav", "out.flac", new AudioTrackTags("Title", "Guest", "Album", 3, 9));
+        Assert.DoesNotContain(plain, a => a.StartsWith("ALBUMARTIST") || a.StartsWith("DISC"));
+    }
+
+    [Fact]
     public void FlacEncoder_BuildArguments_IncludesReplayGainMetadata()
     {
         var tags = new AudioTrackTags(

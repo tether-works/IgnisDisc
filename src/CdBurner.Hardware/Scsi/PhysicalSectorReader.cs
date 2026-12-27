@@ -1766,7 +1766,11 @@ public static partial class PhysicalSectorReader
         return audioSpans.MaxBy(s => s.End - s.Start);
     }
 
-    private static IReadOnlyList<DiscTocTrack> TryReadTocTracksViaScsi(IScsiTransport transport)
+    /// <summary>
+    /// Tracks with their real lengths: each session's own lead-out ends its last track, so the unwritten stretch
+    /// between two sessions belongs to no track. Falls back to the plain table of contents; empty when neither reads.
+    /// </summary>
+    internal static IReadOnlyList<DiscTocTrack> TryReadTocTracksViaScsi(IScsiTransport transport)
     {
         byte[] fullTocResp = new byte[2048];
         byte[] fullTocCdb = MmcCommandBuilder.BuildReadTocPmaAtipCdb(TocFormatFullToc, 1, (ushort)fullTocResp.Length, msf: true);

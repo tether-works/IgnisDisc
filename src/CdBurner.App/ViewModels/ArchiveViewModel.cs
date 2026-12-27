@@ -145,7 +145,9 @@ public class ArchiveViewModel : ObservableObject
 
     private string _verifyPath = string.Empty;
     private ArchiveVerificationResult? _lastVerification;
-    private string _verificationSummary = string.Empty;
+    private ArchiveVerificationOutcome _verificationOutcome = ArchiveVerificationOutcome.NotRun;
+    private string _verificationSummary = "Nothing has been verified yet.";
+    private string _verificationDetail = string.Empty;
     private bool _canRepair;
 
     private bool _isBusy;
@@ -531,6 +533,40 @@ public class ArchiveViewModel : ObservableObject
     {
         get => _verificationSummary;
         private set => SetProperty(ref _verificationSummary, value);
+    }
+
+    /// <summary>
+    /// What the last verification proved. Only <see cref="ArchiveVerificationOutcome.Intact"/> may look like a pass.
+    /// </summary>
+    public ArchiveVerificationOutcome VerificationOutcome
+    {
+        get => _verificationOutcome;
+        private set => SetProperty(ref _verificationOutcome, value);
+    }
+
+    /// <summary>
+    /// What was compared, or what to do next. Empty when there is nothing to add.
+    /// </summary>
+    public string VerificationDetail
+    {
+        get => _verificationDetail;
+        private set => SetProperty(ref _verificationDetail, value);
+    }
+
+    private void ShowVerification(ArchiveVerificationOutcome outcome, string summary, string detail = "")
+    {
+        VerificationOutcome = outcome;
+        VerificationSummary = summary;
+        VerificationDetail = detail;
+    }
+
+    private void ShowNotVerified(string reason, string detail)
+    {
+        LastVerification = null;
+        VerificationProblems.Clear();
+        ShowVerification(ArchiveVerificationOutcome.NotVerified, $"Not verified: {reason}", detail);
+        StatusMessage = VerificationSummary;
+        UpdateCanRepair();
     }
 
     /// <summary>
@@ -1249,7 +1285,10 @@ public class ArchiveViewModel : ObservableObject
         IsBusy = true;
         Progress = 0;
         StatusMessage = $"Verifying archive at {normalized}...";
+        // The result of an earlier disc must not stay on screen as if it belonged to this one.
+        LastVerification = null;
         VerificationProblems.Clear();
+        ShowVerification(ArchiveVerificationOutcome.Running, $"Verifying {normalized}...");
 
         try
         {
@@ -1266,9 +1305,10 @@ public class ArchiveViewModel : ObservableObject
             {
                 VerificationProblems.Add($"MISSING  {m}");
             }
+            var unreadable = result.Unreadable.ToHashSet(StringComparer.Ordinal);
             foreach (var c in result.Corrupt)
             {
-                VerificationProblems.Add($"CORRUPT  {c}");
+                VerificationProblems.Add(unreadable.Contains(c) ? $"UNREADABLE  {c}" : $"CORRUPT  {c}");
             }
 
             if (result.IsIntact)
@@ -1276,14 +1316,21 @@ public class ArchiveViewModel : ObservableObject
                 string discInfo = (result.DiscNumber != null && result.DiscCount != null && result.SetId != null)
                     ? $" (disc {result.DiscNumber} of {result.DiscCount}, set {result.SetId})"
                     : "";
-                VerificationSummary = $"Intact - {result.FilesChecked:N0} files checked{discInfo}";
+                ShowVerification(
+                    ArchiveVerificationOutcome.Intact,
+                    $"Intact - {result.FilesChecked:N0} files checked{discInfo}",
+                    "Every file in the archive's list was read in full and matches its SHA-256 checksum.");
                 StatusMessage = $"Verification passed: all {result.FilesChecked:N0} files intact.";
             }
             else
             {
                 int problemCount = result.Missing.Count + result.Corrupt.Count;
                 string probWord = problemCount == 1 ? "problem" : "problems";
-                VerificationSummary = $"{problemCount} {probWord} found ({result.Missing.Count} missing, {result.Corrupt.Count} corrupt)";
+                int changed = result.Corrupt.Count - result.Unreadable.Count;
+                ShowVerification(
+                    ArchiveVerificationOutcome.Problems,
+                    $"{problemCount} {probWord} found ({result.Missing.Count} missing, {result.Unreadable.Count} unreadable, {changed} corrupt)",
+                    DescribeProblems(result, IsDriveRoot(normalized)));
                 StatusMessage = $"Verification finished: {problemCount} {probWord} found.";
             }
 
@@ -1292,32 +1339,36 @@ public class ArchiveViewModel : ObservableObject
         }
         catch (FileNotFoundException)
         {
-            LastVerification = null;
-            VerificationSummary = $"No IgnisDisc archive manifest found at {normalized}";
-            StatusMessage = VerificationSummary;
-            UpdateCanRepair();
+            string? empty = await DescribeEmptyDriveAsync(normalized).ConfigureAwait(true);
+            if (empty != null)
+            {
+                ShowNotVerified(empty, "Put in an archive disc and verify again.");
+            }
+            else
+            {
+                ShowNotVerified(
+                    $"no IgnisDisc archive manifest found at {normalized}",
+                    $"Only discs and folders made on this screen carry {ArchiveManifest.ManifestFileName}. This says nothing about the condition of the files.");
+            }
             return null;
         }
         catch (DirectoryNotFoundException)
         {
-            LastVerification = null;
-            VerificationSummary = $"Directory not found: {normalized}";
-            StatusMessage = VerificationSummary;
-            UpdateCanRepair();
+            string? empty = await DescribeEmptyDriveAsync(normalized).ConfigureAwait(true);
+            ShowNotVerified(
+                empty ?? (IsDriveRoot(normalized) ? $"no readable disc in {normalized}" : $"directory not found: {normalized}"),
+                IsDriveRoot(normalized) ? "Put in an archive disc and verify again." : "Check the path and verify again.");
             return null;
         }
         catch (OperationCanceledException)
         {
+            ShowNotVerified("the check was cancelled", "Files checked before the cancel are not reported. Verify again for a result.");
             StatusMessage = Strings.StatusArchiveVerificationCancelled;
-            UpdateCanRepair();
             return null;
         }
         catch (Exception ex)
         {
-            LastVerification = null;
-            VerificationSummary = $"Verification error: {ex.Message}";
-            StatusMessage = VerificationSummary;
-            UpdateCanRepair();
+            ShowNotVerified(ex.Message, "The check stopped before it finished, so there is no result for this disc or folder.");
             return null;
         }
         finally
@@ -1449,6 +1500,44 @@ public class ArchiveViewModel : ObservableObject
 
     #region Helper Methods
 
+    /// <summary>Says which drive is empty or holds a blank disc, or null when the path is not such a drive.</summary>
+    private async Task<string?> DescribeEmptyDriveAsync(string path)
+    {
+        if (!IsDriveRoot(path)) return null;
+        var recorder = AvailableRecorders.FirstOrDefault(r => !string.IsNullOrWhiteSpace(r.VolumePath) &&
+            string.Equals(r.VolumePath.TrimEnd('\\'), path.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase));
+        if (recorder == null) return null;
+
+        try
+        {
+            var status = await Task.Run(recorder.QueryMediaStatus).ConfigureAwait(true);
+            if (!status.MediaPresent) return $"there is no disc in {path}";
+            return status.IsBlank ? $"the disc in {path} is blank" : null;
+        }
+        catch (Exception)
+        {
+            return null; // the drive did not answer: the caller's plain message is still true
+        }
+    }
+
+    private static string DescribeProblems(ArchiveVerificationResult result, bool isDrive)
+    {
+        var parts = new List<string>();
+        if (result.Unreadable.Count > 0)
+        {
+            parts.Add(isDrive
+                ? "Unreadable files were never compared: clean the disc or try another drive, then verify again."
+                : "Unreadable files were never compared: another program may have them open, or the drive cannot read them.");
+        }
+        if (result.HasRecoveryData)
+        {
+            parts.Add(isDrive
+                ? "This disc carries PAR2 recovery data: copy it to a folder and repair the copy."
+                : "This folder carries PAR2 recovery data that may repair it.");
+        }
+        return string.Join(" ", parts);
+    }
+
     private void UpdateCanRepair()
     {
         bool isDrive = IsDriveRoot(_verifyPath);
@@ -1543,4 +1632,19 @@ public class ArchiveViewModel : ObservableObject
     }
 
     #endregion
+}
+
+/// <summary>What a verification on the Archive screen proved.</summary>
+public enum ArchiveVerificationOutcome
+{
+    /// <summary>No verification has been started.</summary>
+    NotRun,
+    /// <summary>A verification is reading files.</summary>
+    Running,
+    /// <summary>Every listed file was read and matches its checksum.</summary>
+    Intact,
+    /// <summary>The check finished and found missing, unreadable or changed files.</summary>
+    Problems,
+    /// <summary>The check could not start or finish: nothing is known about the files.</summary>
+    NotVerified
 }

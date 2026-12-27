@@ -126,6 +126,7 @@ public sealed class ArchiveViewModelTests : IDisposable
         Assert.True(intactResult.IsIntact);
         Assert.Empty(vm.VerificationProblems);
         Assert.Contains("Intact", vm.VerificationSummary);
+        Assert.Equal(ArchiveVerificationOutcome.Intact, vm.VerificationOutcome);
 
         // Corrupt one data file
         string targetFile = Path.Combine(staged, "file01.dat");
@@ -138,6 +139,45 @@ public sealed class ArchiveViewModelTests : IDisposable
         Assert.False(corruptResult.IsIntact);
         Assert.NotEmpty(corruptResult.Corrupt);
         Assert.Contains(vm.VerificationProblems, p => p.Contains("CORRUPT"));
+        Assert.Equal(ArchiveVerificationOutcome.Problems, vm.VerificationOutcome);
+
+        // A file that cannot be opened is reported as unreadable, not as changed.
+        bytes[0] ^= 0xFF;
+        File.WriteAllBytes(targetFile, bytes);
+        using (new FileStream(targetFile, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            var unreadable = await vm.VerifyAsync(staged);
+            Assert.False(unreadable!.IsIntact);
+            Assert.Single(unreadable.Unreadable);
+            Assert.Contains(vm.VerificationProblems, p => p.StartsWith("UNREADABLE"));
+            Assert.DoesNotContain(vm.VerificationProblems, p => p.StartsWith("CORRUPT"));
+            Assert.Contains("1 unreadable", vm.VerificationSummary);
+        }
+
+        // An earlier "Intact" never stays on screen when the next check could not run.
+        Assert.Equal(ArchiveVerificationOutcome.Intact, (await vm.VerifyAsync(staged), vm.VerificationOutcome).VerificationOutcome);
+        string noManifest = CreateSampleFolder("NoManifest", 1);
+        await vm.VerifyAsync(noManifest);
+        Assert.Equal(ArchiveVerificationOutcome.NotVerified, vm.VerificationOutcome);
+        Assert.StartsWith("Not verified", vm.VerificationSummary);
+    }
+
+    [Theory]
+    [InlineData(false, "no disc")]
+    [InlineData(true, "blank")]
+    public async Task Verify_ADriveWithNothingToRead_SaysNotVerified_AndWhy(bool blankDisc, string why)
+    {
+        var vm = new ArchiveViewModel(_deviceManager, _burnEngine);
+        var drive = vm.AvailableRecorders.OfType<VirtualDiscRecorder>().First(r => r.UniqueId == "VDRV-01");
+        if (blankDisc) drive.InsertMedia(VirtualDiscMedium.CreateBlankCdR700());
+        else drive.EjectMedia();
+        vm.SelectedRecorder = drive;
+
+        await vm.VerifyAsync(drive.VolumePath);
+
+        Assert.Equal(ArchiveVerificationOutcome.NotVerified, vm.VerificationOutcome);
+        Assert.Contains(why, vm.VerificationSummary + " " + vm.VerificationDetail);
+        Assert.Empty(vm.VerificationProblems);
     }
 
     [Fact]

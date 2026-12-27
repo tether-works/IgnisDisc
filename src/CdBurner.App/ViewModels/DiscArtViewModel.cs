@@ -1129,6 +1129,14 @@ public sealed partial class DiscArtViewModel : ObservableObject
                 await Task.Run(() => DiscArtImageBuilder.Preview(result.OutputPath, previewPath, ReadbackPixels, token), token);
                 ReadbackPreviewPng = await File.ReadAllBytesAsync(previewPath, token);
             }
+            catch (Exception ex) when (ex is OperationCanceledException or ArgumentException or InvalidDataException or IOException
+                or UnauthorizedAccessException or NotSupportedException)
+            {
+                // The image is already on disk and complete; only its preview is missing.
+                StatusMessage += ex is OperationCanceledException
+                    ? " The read-back preview was cancelled."
+                    : " The read-back preview could not be made: " + ex.Message;
+            }
             finally
             {
                 TryDelete(previewPath);

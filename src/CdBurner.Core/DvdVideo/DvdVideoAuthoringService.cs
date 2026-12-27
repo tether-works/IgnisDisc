@@ -675,7 +675,7 @@ public sealed class DvdVideoAuthoringService
             return new DvdBitratePlan(options.VideoBitrateKbps, options.MaxVideoBitrateKbps, warning);
         }
 
-        int maxKbps = Math.Clamp((int)(fittedVideoKbps * 1.35), fittedVideoKbps + 500, options.MaxVideoBitrateKbps);
+        int maxKbps = Math.Min(Math.Max((int)(fittedVideoKbps * 1.35), fittedVideoKbps + 500), options.MaxVideoBitrateKbps);
         string note = $"Auto-adjusted video bitrate to {fittedVideoKbps} kbps (max {maxKbps} kbps) to {target}.";
         return new DvdBitratePlan(fittedVideoKbps, maxKbps, warning == null ? note : note + " " + warning);
     }

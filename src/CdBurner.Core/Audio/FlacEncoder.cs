@@ -21,7 +21,17 @@ public sealed record AudioTrackTags(
     string? ReplayGainAlbumGain = null,
     string? ReplayGainAlbumPeak = null,
     byte[]? CoverArtBytes = null,
-    string? CoverArtMimeType = null);
+    string? CoverArtMimeType = null)
+{
+    /// <summary>Artist of the whole album, so players keep a compilation together; null when unknown.</summary>
+    public string? AlbumArtist { get; init; }
+
+    /// <summary>Which disc of a set this is; 0 when unknown or a single disc.</summary>
+    public int DiscNumber { get; init; }
+
+    /// <summary>Number of discs in the set; 0 when unknown or a single disc.</summary>
+    public int DiscTotal { get; init; }
+}
 
 /// <summary>
 /// Encodes uncompressed RIFF WAVE audio files to lossless FLAC using external FFmpeg,
@@ -126,6 +136,21 @@ public static class FlacEncoder
         {
             args.Add("-metadata");
             args.Add($"REPLAYGAIN_ALBUM_PEAK={tags.ReplayGainAlbumPeak}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(tags.AlbumArtist))
+        {
+            args.AddRange(["-metadata", $"ALBUMARTIST={tags.AlbumArtist}"]);
+        }
+
+        if (tags.DiscNumber > 0)
+        {
+            args.AddRange(["-metadata", $"DISCNUMBER={tags.DiscNumber}"]);
+        }
+
+        if (tags.DiscTotal > 0)
+        {
+            args.AddRange(["-metadata", $"DISCTOTAL={tags.DiscTotal}"]);
         }
 
         args.Add(flacPath);
@@ -264,6 +289,9 @@ public static class FlacEncoder
         if (!string.IsNullOrWhiteSpace(tags.Title)) commentMap["TITLE"] = tags.Title;
         if (!string.IsNullOrWhiteSpace(tags.Artist)) commentMap["ARTIST"] = tags.Artist;
         if (!string.IsNullOrWhiteSpace(tags.Album)) commentMap["ALBUM"] = tags.Album;
+        if (!string.IsNullOrWhiteSpace(tags.AlbumArtist)) commentMap["ALBUMARTIST"] = tags.AlbumArtist;
+        if (tags.DiscNumber > 0) commentMap["DISCNUMBER"] = tags.DiscNumber.ToString(CultureInfo.InvariantCulture);
+        if (tags.DiscTotal > 0) commentMap["DISCTOTAL"] = tags.DiscTotal.ToString(CultureInfo.InvariantCulture);
         if (tags.TrackNumber > 0) commentMap["TRACKNUMBER"] = tags.TrackNumber.ToString(CultureInfo.InvariantCulture);
         if (tags.TrackTotal > 0) commentMap["TRACKTOTAL"] = tags.TrackTotal.ToString(CultureInfo.InvariantCulture);
         if (!string.IsNullOrWhiteSpace(tags.Isrc)) commentMap["ISRC"] = tags.Isrc;

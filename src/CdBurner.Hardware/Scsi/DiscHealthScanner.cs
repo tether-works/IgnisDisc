@@ -85,6 +85,15 @@ public sealed class DiscHealthScanner
     /// <summary>Each track from its start to the next one (or the lead-out), less the gap before an Enhanced CD's data session.</summary>
     private List<TrackRange> ReadRanges()
     {
+        // The full table of contents gives the end of every session. The plain one does not, and a scan based on it
+        // counts the stretch between two data sessions (about 11,400 sectors no drive can read) as damage.
+        var sessionTracks = PhysicalSectorReader.TryReadTocTracksViaScsi(_transport);
+        if (sessionTracks.Count > 0)
+        {
+            return sessionTracks.Where(t => t.StartLba >= 0 && t.SectorCount > 0)
+                .Select(t => new TrackRange(t.TrackNumber, t.IsAudio, t.StartLba, t.SectorCount)).ToList();
+        }
+
         byte[] buffer = new byte[4 + 8 * 100];
         var r = _transport.ExecuteCommand(MmcCommandBuilder.BuildReadTocPmaAtipCdb(0x00, 0, (ushort)buffer.Length), buffer,
             ScsiPassThroughNative.SCSI_IOCTL_DATA_IN, Timeout);

@@ -66,6 +66,21 @@ public static class DiscTimingProbe
 
         var toc = MmcResponseParser.ParseToc(buffer.AsSpan(0, (int)Math.Min(result.DataTransferLength, (uint)buffer.Length)));
         var list = new List<ReadableSectorRange>();
+        foreach (var track in PhysicalSectorReader.TryReadTocTracksViaScsi(transport))
+        {
+            int count = !track.IsAudio && track.SectorCount > TaoRunOutSectors ? track.SectorCount - TaoRunOutSectors : track.SectorCount;
+            if (track.StartLba >= 0 && count > 0)
+            {
+                list.Add(new ReadableSectorRange(track.StartLba, count, track.IsAudio));
+            }
+        }
+        if (list.Count > 0)
+        {
+            ranges = list;
+            error = null;
+            return true;
+        }
+
         for (int i = 0; i + 1 < toc.Count; i++)
         {
             var cur = toc[i];

@@ -470,6 +470,30 @@ public sealed class NativeMultiLayerBluRayTests : IDisposable
     }
 
     [Fact]
+    public void AFormattedBdRe_IsNotFilledBeyondItsFormat_WhenALargerOneIsOnOffer()
+    {
+        const int formattedTo = 1_000;
+        var drive = BdRe(formattedTo, 1, formatted: true, (NativeWriteCommands.FormatTypeDefault, 2_000));
+
+        var result = Write(drive, Image(1_500));
+
+        Assert.True(result.StoppedBeforeWriting);
+        Assert.Contains("does not fit", result.Message);
+    }
+
+    [Fact]
+    public void ABdR_IsNotFormatted_ForAnImageThatWillNotFitAfterwards()
+    {
+        var drive = BlankBdR(132_096, 1, withFormatOffers: true); // 1,024 sectors are left with spare areas
+
+        var result = Write(drive, Image(2_048), BdFormatMode.SpareAreas);
+
+        Assert.True(result.StoppedBeforeWriting);
+        Assert.Contains("does not fit", result.Message);
+        Assert.Equal(0, drive.FormatUnitCount);
+    }
+
+    [Fact]
     public void BdRe_NoSpareFormat_WhenNotOffered_IsRefusedUntouched()
     {
         var drive = BdRe(BdRe50, 2, formatted: false);

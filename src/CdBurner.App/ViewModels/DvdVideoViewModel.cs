@@ -1366,8 +1366,8 @@ public partial class DvdVideoViewModel : ObservableObject
                 path = dlg.FileName;
             }
             await BuildDvdIsoAsync(path);
-        }, _ => IsStructureValid && !IsTooLongForDvd);
-        StartDvdBurnCommand = new AsyncRelayCommand(async param => await StartDvdBurnAsync(param), _ => IsStructureValid && !IsTooLongForDvd);
+        }, _ => IsStructureValid && !IsTooLongForDvd && !IsBusy);
+        StartDvdBurnCommand = new AsyncRelayCommand(async param => await StartDvdBurnAsync(param), _ => IsStructureValid && !IsTooLongForDvd && !IsBusy);
         InstallFfmpegCommand = new AsyncRelayCommand(async _ => await InstallFfmpegAsync(), _ => !IsBusy);
         InstallSubtitleToolCommand = new AsyncRelayCommand(async _ => await InstallSubtitleToolAsync(), _ => !IsBusy);
         InitializeBdmvMode();

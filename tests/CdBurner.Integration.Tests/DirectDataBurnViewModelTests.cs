@@ -48,6 +48,79 @@ public sealed class DirectDataBurnViewModelTests : IDisposable
         return vm;
     }
 
+    private string FileOnDisk(string relative, string text, DateTime? modified = null)
+    {
+        string path = Path.Combine(_tempDir, relative);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, text);
+        if (modified is { } m) File.SetLastWriteTimeUtc(path, m);
+        return path;
+    }
+
+    private static string TextOf(CompilationNode? node)
+    {
+        using var reader = new StreamReader(Assert.IsType<CompilationFile>(node).OpenRead());
+        return reader.ReadToEnd();
+    }
+
+    [Fact]
+    public async Task ImportingASession_KeepsEveryOldFile_AndTheNewerCopyOfASharedOne()
+    {
+        Insert(VirtualDiscMedium.CreateBlankCdR700());
+        var first = new DataBurnViewModel(_deviceManager, _burnEngine) { CloseDisc = false };
+        first.AddFile("a.txt", "old a"u8.ToArray());
+        first.AddFile("b.txt", "old b"u8.ToArray());
+        first.AddFile("1.txt", "old photo"u8.ToArray(), "/Photos");
+        first.AddFile("other.txt", "other"u8.ToArray(), "/Docs");
+        Assert.True((await first.StartDataBurnAsync("VDRV-01")).Success);
+
+        var vm = new DataBurnViewModel(_deviceManager, _burnEngine);
+        vm.AddFile("b.txt", "new b"u8.ToArray());
+        vm.AddFile("2.txt", "new photo"u8.ToArray(), "/Photos");
+        Assert.True(await vm.ImportPreviousSessionAsync("VDRV-01"), vm.StatusMessage);
+
+        var root = vm.Compilation.Root;
+        Assert.Equal("old a", TextOf(root.FindByVirtualPath("/a.txt")));
+        Assert.Equal("new b", TextOf(root.FindByVirtualPath("/b.txt")));
+        Assert.Equal("old photo", TextOf(root.FindByVirtualPath("/Photos/1.txt")));
+        Assert.Equal("new photo", TextOf(root.FindByVirtualPath("/Photos/2.txt")));
+        Assert.Equal("other", TextOf(root.FindByVirtualPath("/Docs/other.txt")));
+        Assert.Contains("/b.txt", vm.StatusMessage);
+    }
+
+    [Fact]
+    public void AddedFiles_KeepTheirDates_AndADifferentFileWithTheSameNameIsKeptToo()
+    {
+        var taken = new DateTime(2015, 6, 1, 12, 0, 0, DateTimeKind.Utc);
+        string a = FileOnDisk(@"CardA\IMG_0001.jpg", "first", taken), b = FileOnDisk(@"CardB\IMG_0001.jpg", "second");
+        var vm = new DataBurnViewModel(_deviceManager, _burnEngine);
+
+        vm.AddPaths([a, b]);
+        vm.AddFiles([a]); // the same file again is not a second copy
+
+        Assert.Equal(["IMG_0001 (2).jpg", "IMG_0001.jpg"], vm.Compilation.Root.Children.Select(c => c.Name).Order(StringComparer.Ordinal));
+        Assert.Equal(taken, vm.Compilation.Root.FindByVirtualPath("/IMG_0001.jpg")!.LastWriteTimeUtc);
+        Assert.Equal("first", TextOf(vm.Compilation.Root.FindByVirtualPath("/IMG_0001.jpg")));
+        Assert.Equal("second", TextOf(vm.Compilation.Root.FindByVirtualPath("/IMG_0001 (2).jpg")));
+        Assert.Contains("IMG_0001 (2).jpg", vm.StatusMessage);
+    }
+
+    [Fact]
+    public void WhileAJobRuns_OtherJobsCannotBeStarted()
+    {
+        var data = new DataBurnViewModel(_deviceManager, _burnEngine);
+        Assert.True(data.ExportIsoCommand.CanExecute(null));
+        data.IsBusy = true;
+        Assert.False(data.ExportIsoCommand.CanExecute(null));
+        Assert.False(data.StartDataBurnCommand.CanExecute(null));
+        Assert.False(data.ImportPreviousSessionCommand.CanExecute(null));
+        Assert.True(data.CancelBurnCommand.CanExecute(null));
+
+        var dvd = new DvdVideoViewModel(_deviceManager, _burnEngine) { IsBusy = true };
+        Assert.False(dvd.BuildDvdIsoCommand.CanExecute(null));
+        Assert.False(dvd.StartDvdBurnCommand.CanExecute(null));
+    }
+
     [Fact]
     public void DirectDriveCommands_AreOffByDefault()
     {

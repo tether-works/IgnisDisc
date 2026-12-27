@@ -767,6 +767,7 @@ public static class ArchiveManifest
         await ValidateParitySetMetadataAsync(discRoot, setId, discNumber, corrupt, cancellationToken).ConfigureAwait(false);
 
         int filesChecked = 0;
+        var unreadable = new List<string>();
 
         foreach (var (expectedHash, relativePath) in entries)
         {
@@ -799,6 +800,7 @@ public static class ArchiveManifest
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 corrupt.Add(relativePath);
+                unreadable.Add(relativePath);
                 continue;
             }
 
@@ -815,7 +817,10 @@ public static class ArchiveManifest
             HasRecoveryData: hasRecoveryData,
             SetId: setId,
             DiscNumber: discNumber,
-            DiscCount: discCount);
+            DiscCount: discCount)
+        {
+            Unreadable = unreadable
+        };
     }
 
     private static async Task ValidateParitySetMetadataAsync(

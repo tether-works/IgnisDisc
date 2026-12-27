@@ -98,6 +98,7 @@ public class MusicBrainzClientTests
         Assert.Equal("2001-05-15", release.Date);
         Assert.Equal("GB", release.Country);
         Assert.Equal("5012345678901", release.Barcode);
+        Assert.Equal((2, 2), (release.DiscNumber, release.DiscTotal)); // the second disc of the set matched
 
         Assert.Equal(3, release.Tracks.Count);
 

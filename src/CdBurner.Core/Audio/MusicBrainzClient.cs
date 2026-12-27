@@ -9,7 +9,14 @@ public sealed record MusicBrainzTrack(int Position, string Title, string Artist,
 
 public sealed record MusicBrainzRelease(
     string ReleaseId, string Title, string Artist, string? Date, string? Country, string? Barcode,
-    IReadOnlyList<MusicBrainzTrack> Tracks);
+    IReadOnlyList<MusicBrainzTrack> Tracks)
+{
+    /// <summary>Position of the disc that was looked up within its release; 1 when MusicBrainz does not say.</summary>
+    public int DiscNumber { get; init; } = 1;
+
+    /// <summary>Number of discs in the release; 1 when MusicBrainz does not say.</summary>
+    public int DiscTotal { get; init; } = 1;
+}
 
 public sealed class MusicBrainzClient
 {
@@ -233,16 +240,23 @@ public sealed class MusicBrainzClient
             string? country = GetNullableString(releaseEl, "country");
             string? barcode = GetNullableString(releaseEl, "barcode");
 
-            IReadOnlyList<MusicBrainzTrack> tracks = ParseTracks(releaseEl, targetDiscId, artist);
+            IReadOnlyList<MusicBrainzTrack> tracks = ParseTracks(releaseEl, targetDiscId, artist, out int discNumber, out int discTotal);
 
-            releases.Add(new MusicBrainzRelease(releaseId, title, artist, date, country, barcode, tracks));
+            releases.Add(new MusicBrainzRelease(releaseId, title, artist, date, country, barcode, tracks)
+            {
+                DiscNumber = discNumber,
+                DiscTotal = discTotal
+            });
         }
 
         return releases;
     }
 
-    private static IReadOnlyList<MusicBrainzTrack> ParseTracks(JsonElement releaseEl, string targetDiscId, string releaseArtist)
+    private static IReadOnlyList<MusicBrainzTrack> ParseTracks(
+        JsonElement releaseEl, string targetDiscId, string releaseArtist, out int discNumber, out int discTotal)
     {
+        discNumber = 1;
+        discTotal = 1;
         if (!releaseEl.TryGetProperty("media", out var mediaEl) || mediaEl.ValueKind != JsonValueKind.Array)
         {
             return Array.Empty<MusicBrainzTrack>();
@@ -282,6 +296,13 @@ public sealed class MusicBrainzClient
             {
                 break;
             }
+        }
+
+        if (chosenMedium is { } matched && matched.TryGetProperty("position", out var mediumPosition) &&
+            mediumPosition.ValueKind == JsonValueKind.Number && mediumPosition.TryGetInt32(out int position1) && position1 > 0)
+        {
+            discNumber = position1;
+            discTotal = Math.Max(position1, mediaEl.GetArrayLength());
         }
 
         chosenMedium ??= firstMedium;

@@ -15,7 +15,14 @@ public sealed record AudioAlbumInfo(
     string? Year,
     string? MusicBrainzReleaseId = null,
     byte[]? CoverBytes = null,
-    string? CoverMimeType = null);
+    string? CoverMimeType = null)
+{
+    /// <summary>Which disc of a set this is (1 for a single disc); fills the <c>{disc}</c> token.</summary>
+    public int DiscNumber { get; init; } = 1;
+
+    /// <summary>Number of discs in the set. Disc tags are written only when there is more than one.</summary>
+    public int DiscTotal { get; init; } = 1;
+}
 
 /// <summary>What <see cref="AudioLibraryExporter.ExportAsync"/> should write and where.</summary>
 /// <param name="Targets">At least one output format; each format only once.</param>
@@ -438,7 +445,7 @@ public sealed class AudioLibraryExporter
         string targetDir = root;
         if (!string.Equals(options.NamingTemplate, AudioNamingTemplate.Flat, StringComparison.Ordinal))
         {
-            var sampleFields = new AudioNamingFields(albumArtist, albumArtist, albumTitle, album.Year, 1, rip.TrackInfos.Count, albumTitle, format);
+            var sampleFields = new AudioNamingFields(albumArtist, albumArtist, albumTitle, album.Year, 1, rip.TrackInfos.Count, albumTitle, format, album.DiscNumber);
             string renderedSample = AudioNamingTemplate.Render(options.NamingTemplate, sampleFields, AudioRipFormats.Extension(format));
             string? relDir = Path.GetDirectoryName(renderedSample);
             if (!string.IsNullOrEmpty(relDir))
@@ -501,7 +508,12 @@ public sealed class AudioLibraryExporter
                     ReplayGainAlbumGain: rip.ReplayGainAlbumGain.HasValue ? ReplayGainCalculator.FormatGainDb(rip.ReplayGainAlbumGain.Value) : null,
                     ReplayGainAlbumPeak: rip.ReplayGainAlbumPeak.HasValue ? ReplayGainCalculator.FormatPeak(rip.ReplayGainAlbumPeak.Value) : null,
                     CoverArtBytes: album.CoverBytes,
-                    CoverArtMimeType: CoverMime(album));
+                    CoverArtMimeType: CoverMime(album))
+                {
+                    AlbumArtist = KnownAlbumArtist(albumArtist),
+                    DiscNumber = album.DiscTotal > 1 ? album.DiscNumber : 0,
+                    DiscTotal = album.DiscTotal > 1 ? album.DiscTotal : 0
+                };
                 FlacEncoder.EmbedCoverArtAndReplayGain(rip.ImageFilePath, tags);
             }
 
@@ -604,6 +616,57 @@ public sealed class AudioLibraryExporter
         return string.Join(separator, lines);
     }
 
+    /// <summary>
+    /// The first file a rip of <paramref name="tracks"/> would have to replace, or null. Asked before the disc is
+    /// read, so a rip that cannot be saved does not run first; <see cref="ExportAsync"/> still checks at the end.
+    /// </summary>
+    public static string? FindExistingDestination(
+        AudioExportOptions options, IReadOnlyList<AudioDiscoveredTrack> tracks, string ripFolder)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(tracks);
+        if (options.Overwrite)
+        {
+            return null;
+        }
+
+        string albumTitle = !string.IsNullOrWhiteSpace(options.Album.Album) ? options.Album.Album.Trim() : "Unknown Album";
+        string albumArtist = !string.IsNullOrWhiteSpace(options.Album.AlbumArtist) ? options.Album.AlbumArtist.Trim() : "Unknown Artist";
+        bool needFormatFolder = options.Targets.Count > 1 &&
+            !options.NamingTemplate.Contains("{format}", StringComparison.OrdinalIgnoreCase);
+        string template = needFormatFolder ? @"{format}\" + options.NamingTemplate : options.NamingTemplate;
+        foreach (var target in options.Targets)
+        {
+            string extension = AudioRipFormats.Extension(target.Format);
+            var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var folders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var track in tracks)
+            {
+                string title = !string.IsNullOrWhiteSpace(track.Title) ? track.Title : $"Track {track.TrackNumber:D2}";
+                string artist = !string.IsNullOrWhiteSpace(track.Performer) && track.Performer != "Unknown Artist" ? track.Performer : albumArtist;
+                var fields = new AudioNamingFields(albumArtist, artist, albumTitle, options.Album.Year, track.TrackNumber, tracks.Count,
+                    title, target.Format, options.Album.DiscNumber);
+                string full = MakeUnique(
+                    Path.GetFullPath(Path.Combine(options.RootFolder, AudioNamingTemplate.Render(template, fields, extension))), extension, used);
+                if (File.Exists(full))
+                {
+                    return full;
+                }
+
+                folders.Add(Path.GetDirectoryName(full)!);
+            }
+
+            // In the rip's own folder an existing CUE sheet is kept by numbering the new one; elsewhere it stops the export.
+            if (folders.Count == 1 && !SamePath(folders.First(), ripFolder) &&
+                Path.Combine(folders.First(), CueFileName(options.Album)) is var cue && File.Exists(cue))
+            {
+                return cue;
+            }
+        }
+
+        return null;
+    }
+
     private static List<TargetPlan> PlanTargets(
         AudioCdRipResult rip,
         AudioExportOptions options,
@@ -634,7 +697,7 @@ public sealed class AudioLibraryExporter
                 string artist = !string.IsNullOrWhiteSpace(performer) && performer != "Unknown Artist" ? performer : albumArtist;
                 var fields = new AudioNamingFields(
                     albumArtist, artist, albumTitle, options.Album.Year, source.TrackNumber, rip.TrackInfos.Count,
-                    source.Title, target.Format);
+                    source.Title, target.Format, options.Album.DiscNumber);
                 string relative = AudioNamingTemplate.Render(template, fields, extension);
                 string full = Path.GetFullPath(Path.Combine(root, relative));
                 if (!full.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
@@ -834,8 +897,15 @@ public sealed class AudioLibraryExporter
             ReplayGainAlbumGain: rip.ReplayGainAlbumGain.HasValue ? ReplayGainCalculator.FormatGainDb(rip.ReplayGainAlbumGain.Value) : null,
             ReplayGainAlbumPeak: rip.ReplayGainAlbumPeak.HasValue ? ReplayGainCalculator.FormatPeak(rip.ReplayGainAlbumPeak.Value) : null,
             CoverArtBytes: album.CoverBytes,
-            CoverArtMimeType: CoverMime(album));
+            CoverArtMimeType: CoverMime(album))
+        {
+            AlbumArtist = KnownAlbumArtist(albumArtist),
+            DiscNumber = album.DiscTotal > 1 ? album.DiscNumber : 0,
+            DiscTotal = album.DiscTotal > 1 ? album.DiscTotal : 0
+        };
     }
+
+    private static string? KnownAlbumArtist(string albumArtist) => albumArtist == "Unknown Artist" ? null : albumArtist;
 
     private static string CoverMime(AudioAlbumInfo album) =>
         (album.CoverBytes != null ? FlacEncoder.DetectImageMimeType(album.CoverBytes) : null)

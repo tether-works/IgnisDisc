@@ -108,6 +108,34 @@ public sealed class RipKeepsExistingFilesTests : IDisposable
         Assert.Empty(Directory.GetFileSystemEntries(_dir));
     }
 
+    [Theory]
+    [InlineData(AudioNamingTemplate.Default, @"Band\Album\02 - One B.flac")]
+    [InlineData(AudioNamingTemplate.Flat, "02 - Band - One B.flac")]
+    public async Task ARipSavedInAnotherFormat_StopsBeforeReading_WhenATrackIsAlreadyThere(string template, string existing)
+    {
+        var (recorder, engine) = await BurnAsync("One");
+        using var _ = recorder;
+        string library = Path.Combine(_dir, "library"), work = Path.Combine(_dir, "work");
+        string taken = Path.Combine(library, existing);
+        Directory.CreateDirectory(Path.GetDirectoryName(taken)!);
+        File.WriteAllText(taken, "earlier rip");
+        AudioRipOptions Options(bool overwrite) => new()
+        {
+            FindExistingOutput = (cdText, tracks) => AudioLibraryExporter.FindExistingDestination(
+                new AudioExportOptions([new AudioExportTarget(AudioRipFormat.Flac)], library, template,
+                    new AudioAlbumInfo(cdText?.AlbumPerformer ?? "", cdText?.AlbumTitle ?? "", null), null,
+                    KeepWav: false, WriteFolderImage: false, Overwrite: overwrite, ApplyDeEmphasis: false), tracks, work)
+        };
+
+        var refused = await new AudioCdRipperService().RipAudioCdAsync(recorder, engine, work, Options(overwrite: false));
+
+        Assert.False(refused.Success);
+        Assert.Contains(taken, refused.ErrorMessage);
+        Assert.Empty(Directory.Exists(work) ? Directory.GetFiles(work, "*", SearchOption.AllDirectories) : []);
+        Assert.Equal("earlier rip", File.ReadAllText(taken));
+        Assert.True((await new AudioCdRipperService().RipAudioCdAsync(recorder, engine, work, Options(overwrite: true))).Success);
+    }
+
     [Fact]
     public async Task ImageExportThatFails_LeavesTheRipWhereItWas()
     {

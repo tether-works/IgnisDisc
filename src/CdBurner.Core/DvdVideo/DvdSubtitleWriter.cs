@@ -32,21 +32,12 @@ public static class DvdSubtitleWriter
         @"^\s*(\d+):(\d{1,2}):(\d{1,2})[,.](\d{1,3})\s*-->\s*(\d+):(\d{1,2}):(\d{1,2})[,.](\d{1,3})", RegexOptions.CultureInvariant);
 
     /// <summary>
-    /// Reads an .srt file: UTF-8 (with or without a byte order mark), else Windows-1252. Formatting tags (&lt;i&gt;,
+    /// Reads an .srt file: UTF-16 with a byte order mark, UTF-8 (with or without one), else Windows-1252. Formatting tags (&lt;i&gt;,
     /// {\an8}) are removed, empty cues dropped, and the result ordered by start time.
     /// </summary>
     public static IReadOnlyList<SubtitleCue> ReadSrt(string path)
     {
-        byte[] bytes = File.ReadAllBytes(path);
-        string text;
-        try
-        {
-            text = new UTF8Encoding(false, throwOnInvalidBytes: true).GetString(bytes);
-        }
-        catch (DecoderFallbackException)
-        {
-            text = Encoding.Latin1.GetString(bytes); // closest built-in to Windows-1252 for subtitle text
-        }
+        string text = Audio.AudioPlaylistParser.DecodePlaylistText(File.ReadAllBytes(path));
         return ParseSrt(text.TrimStart('﻿'));
     }
 
@@ -81,7 +72,11 @@ public static class DvdSubtitleWriter
                 cues.Add(new SubtitleCue(start, end, body));
             }
         }
-        return cues.OrderBy(c => c.Start).ToList();
+
+        // A DVD shows one subtitle at a time, so cues that start together (a sign and a line of speech) become one.
+        return cues.GroupBy(c => c.Start).OrderBy(g => g.Key)
+            .Select(g => g.Count() == 1 ? g.First() : new SubtitleCue(g.Key, g.Max(c => c.End), g.SelectMany(c => c.Lines).ToList()))
+            .ToList();
     }
 
     /// <summary>Font, line spacing, outline, and box margin in pixels for a <see cref="DvdSubtitleSize"/>.</summary>

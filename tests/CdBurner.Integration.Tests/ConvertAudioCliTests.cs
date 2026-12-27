@@ -223,6 +223,31 @@ public sealed class ConvertAudioCliTests : IDisposable
     }
 
     [Fact]
+    public async Task Cli_OpusToMp3_CarriesTagsOver_AndNamesTheFileFromThem()
+    {
+        string? ffmpeg = await FfmpegAsync();
+        if (ffmpeg == null || !await FfmpegProcess.HasEncoderAsync(ffmpeg, "libopus")) return;
+
+        string flac = await MakeFlacAsync(ffmpeg, @"in\source.flac", "Song One");
+        string opus = Path.Combine(_tempDir, "in", "whatever.opus"); // tags go on the audio stream, not on the file
+        var (made, _, error) = await FfmpegProcess.CaptureAsync(ffmpeg, ["-hide_banner", "-nostdin", "-i", flac, "-c:a", "libopus", opus]);
+        Assert.True(made == 0, error);
+        string outDir = Path.Combine(_tempDir, "from-opus");
+
+        var (exit, json) = await RunAsync("convert-audio", "--input", opus, "--output", outDir, "--format", "mp3", "--naming", AudioNamingTemplate.Flat);
+
+        using (json)
+        {
+            Assert.Equal(0, exit);
+            string mp3 = Assert.Single(Directory.GetFiles(outDir, "*.mp3", SearchOption.AllDirectories));
+            Assert.Equal("03 - Tester - Song One.mp3", Path.GetFileName(mp3));
+            var (_, tags, _) = await FfmpegProcess.CaptureAsync(ffmpeg, ["-hide_banner", "-nostdin", "-i", mp3, "-f", "ffmetadata", "-"]);
+            Assert.Contains("title=Song One", tags, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("album=Test Album", tags, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    [Fact]
     public async Task Cli_NamingTemplate_UsesTheFileTags()
     {
         string? ffmpeg = await FfmpegAsync();

@@ -185,6 +185,20 @@ public static class FfmpegAudioEncoder
                 }
             }
         }
+        // ID3 has one frame for the disc ("2/3"); ffmpeg writes "album_artist" as TPE2 there and as ALBUMARTIST in Opus.
+        AddTag(args, "album_artist", tags.AlbumArtist);
+        if (tags.DiscNumber > 0)
+        {
+            if (format == AudioRipFormat.Mp3)
+            {
+                AddTag(args, "disc", tags.DiscTotal > 0 ? $"{tags.DiscNumber}/{tags.DiscTotal}" : $"{tags.DiscNumber}");
+            }
+            else
+            {
+                AddTag(args, "DISCNUMBER", $"{tags.DiscNumber}");
+                AddTag(args, "DISCTOTAL", tags.DiscTotal > 0 ? $"{tags.DiscTotal}" : null);
+            }
+        }
         AddTag(args, "TSRC", format == AudioRipFormat.Mp3 ? tags.Isrc : null);
         AddTag(args, "ISRC", format == AudioRipFormat.Opus ? tags.Isrc : null);
         AddTag(args, "date", tags.Date);

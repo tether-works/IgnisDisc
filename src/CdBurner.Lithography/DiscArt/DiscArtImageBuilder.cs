@@ -759,7 +759,12 @@ public static class DiscArtImageBuilder
             }
 
             root = CompilationDirectory.CreateRoot();
-            CompilationFolderImporter.Import(root, request.FilesFolder, strict: false);
+            var unreadable = new List<string>();
+            CompilationFolderImporter.Import(root, request.FilesFolder, strict: false, unreadable: unreadable);
+            if (unreadable.Count > 0)
+            {
+                throw new ArgumentException($"{unreadable.Count} item(s) in the files folder could not be read, first: {unreadable[0]}");
+            }
             // ISO 9660 + Joliet always; UDF only for a session at LBA 0 (the builder writes it there only).
             isoOptions = new IsoBuildOptions(
                 VolumeLabel: request.VolumeLabel.Trim(),

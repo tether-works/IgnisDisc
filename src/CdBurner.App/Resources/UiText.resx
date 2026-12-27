@@ -87,12 +87,12 @@
   <data name="UiSettingsOnlineServicesUpdates" xml:space="preserve"><value>🌐 Online Services &amp; Updates</value></data>
   <data name="UiSettingsLookUpAudioCDAlbumTrack" xml:space="preserve"><value>Look up Audio CD album &amp; track names from MusicBrainz by default</value></data>
   <data name="UiSettingsLookUpAudioCDAlbumAnd" xml:space="preserve"><value>Look up Audio CD album and track names from MusicBrainz by default</value></data>
-  <data name="UiSettingsSendsOnlyTheDiscSTable" xml:space="preserve"><value>Sends only the disc's table-of-contents DiscID to musicbrainz.org; never sends audio or personal data.</value></data>
+  <data name="UiSettingsSendsOnlyTheDiscSTable" xml:space="preserve"><value>Sends an ID computed from the disc's table of contents to musicbrainz.org; if a release is found, its ID goes to coverartarchive.org to fetch the cover. Never sends audio or personal data.</value></data>
   <data name="UiSettingsVerifyRippedAudioCDTracksAgainst" xml:space="preserve"><value>Verify ripped Audio CD tracks against AccurateRip by default</value></data>
-  <data name="UiSettingsChecksExtractedTrackCRCsAgainstThe" xml:space="preserve"><value>Checks extracted track CRCs against the AccurateRip pressing database.</value></data>
+  <data name="UiSettingsChecksExtractedTrackCRCsAgainstThe" xml:space="preserve"><value>Uses IDs computed from the disc's table of contents to download the matching checksums from accuraterip.com, then compares the ripped tracks with them on this PC.</value></data>
   <data name="UiSettingsVerifyRippedAudioCDTracksAgainst2" xml:space="preserve"><value>Check and repair ripped Audio CDs with the CUETools Database (CTDB) by default</value></data>
   <data name="UiSettingsVerifyRippedAudioCDTracksAgainst3" xml:space="preserve"><value>Check and repair ripped Audio CDs with the CUETools Database by default</value></data>
-  <data name="UiSettingsOptInSendsTheDiscS" xml:space="preserve"><value>Sends the disc's table of contents to db.cuetools.net to verify extracted track and disc CRCs. A rip that differs is repaired from the database's repair data and confirmed with AccurateRip.</value></data>
+  <data name="UiSettingsOptInSendsTheDiscS" xml:space="preserve"><value>Sends the disc's table of contents to db.cuetools.net to verify extracted track and disc CRCs. A rip that differs is repaired from the database's repair data and confirmed with AccurateRip. That confirmation looks the disc up at accuraterip.com even when the AccurateRip check is off.</value></data>
   <data name="UiSettingsAccurateRipDriveOffsets" xml:space="preserve"><value>AccurateRip Drive Offsets:</value></data>
   <data name="UiSettingsRefreshOffsetDatabase" xml:space="preserve"><value>Refresh Offset Database</value></data>
   <data name="UiSettingsDownloadOrRefreshAccurateRipSDriveOffsets" xml:space="preserve"><value>Download or refresh AccurateRip's DriveOffsets.bin cache in local app data (refreshed automatically every 30 days)</value></data>

@@ -345,6 +345,9 @@ public static class FlacFileCodec
                 if (!string.IsNullOrWhiteSpace(tags.Title)) comments.Add($"TITLE={tags.Title}");
                 if (!string.IsNullOrWhiteSpace(tags.Artist)) comments.Add($"ARTIST={tags.Artist}");
                 if (!string.IsNullOrWhiteSpace(tags.Album)) comments.Add($"ALBUM={tags.Album}");
+                if (!string.IsNullOrWhiteSpace(tags.AlbumArtist)) comments.Add($"ALBUMARTIST={tags.AlbumArtist}");
+                if (tags.DiscNumber > 0) comments.Add($"DISCNUMBER={tags.DiscNumber}");
+                if (tags.DiscTotal > 0) comments.Add($"DISCTOTAL={tags.DiscTotal}");
                 if (tags.TrackNumber > 0) comments.Add($"TRACKNUMBER={tags.TrackNumber}");
                 if (tags.TrackTotal > 0) comments.Add($"TRACKTOTAL={tags.TrackTotal}");
                 if (!string.IsNullOrWhiteSpace(tags.Isrc)) comments.Add($"ISRC={tags.Isrc}");
